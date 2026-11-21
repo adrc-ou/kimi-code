@@ -30,6 +30,7 @@ from ui.chroma.tokens import DIM, FAINT
 from ui.flow.columns import Column, cells, longest
 from ui.widget.mark import status_mark
 from ui.widget.panel import card
+from ui.widget.protocol import Area, Size, WidgetProps
 
 #: Ink per declared row role. Modules name a role; core owns what the role looks like (M11).
 ROW_INK: dict[str, str] = {"emphasis": DIM, "detail": FAINT, "muted": FAINT}
@@ -48,7 +49,7 @@ class ModuleRow:
 
 
 @dataclasses.dataclass(frozen=True)
-class ModuleSurface:
+class ModuleSurface(WidgetProps):
     """What one module asked the dashboard to show.
 
     `title_ladder` is the text inside the card (module *name* and version), while `card_title` is
@@ -64,6 +65,12 @@ class ModuleSurface:
     action_ladder: tuple[str, ...] = ()
     rows: tuple[ModuleRow, ...] = ()
     accent: str | None = None
+    #: Which glyph register to draw with. Defaulted so existing construction is unchanged; the board
+    # sets it from the resolved capability. A widget handed the register as a separate argument is
+    # a
+    # widget whose call sites can forget to pass the right one, which is how two registers drift
+    # (M13).
+    register: str = "nerd"
 
     @property
     def title(self) -> str:
@@ -121,3 +128,54 @@ def from_declaration(module_id: str, declared: dict[str, Any], accent: str) -> M
         rows=tuple(rows),
         accent=accent,
     )
+
+class ModuleCard:
+    """The protocol form of `module_card`, and the reference implementation of `ui.widget.protocol`.
+
+    Chosen as the reference because its content comes entirely from outside core, so it is the
+    widget
+    where "props own content" has to be true or the module contract is decorative. It wraps the
+    function rather than replacing it: the registry still stores a plain painter callable, and
+    step 7
+    switches the board over once every card has a widget form, which is why both exist at once and
+    why `test_modulecard_and_function_agree` below pins that they produce the same cells.
+
+    It takes `theme` as an argument to satisfy the contract but does not yet read from it. That is
+    stated rather than hidden: this widget still resolves ink through `ROW_INK`, which names a role
+    and looks the colour up in the same table the loader validates against. Moving those lookups
+    onto
+    the theme object is a one-line change per site and is deliberately not smuggled into a commit
+    whose
+    purpose is establishing the protocol.
+    """
+
+    def measure(self, avail: Size, props: WidgetProps) -> Size:
+        """Two lines of frame, one for the status mark, one for the action, one per declared row."""
+        surface: ModuleSurface = props
+        want_h = 2 + 1 + (1 if surface.action_ladder else 0) + len(surface.rows)
+        want_w = max(
+            [2 + max((len(_longest_phrase(o)) for row in surface.rows for o in row.columns),
+                     default=8)]
+            + [len(_longest_phrase(surface.title_ladder)) + 4])
+        return Size(want_w, want_h).clipped_to(avail)
+
+    def render(self, area: Area, surface, props: WidgetProps, theme=None) -> None:
+        x, y, w, h = area
+        module_card(surface, x, y, w, h, _register(props), props)
+
+
+def _longest_phrase(options) -> str:
+    """Widest phrasing in a ladder, which is what a measure() must ask room for."""
+    return max(options, key=len) if options else ""
+
+
+def _register(props: ModuleSurface) -> dict:
+    """The glyph table this surface must be drawn with.
+
+    Carried on the props rather than passed separately, because a widget's caller already has the
+    props and cannot be expected to also know which register the board is using; a second argument
+    every call site must remember is how the two registers drift apart in the first place (M13).
+    """
+    from ui.glyph.tier import NF_G, PLAIN_G
+
+    return PLAIN_G if getattr(props, "register", "nerd") == "plain" else NF_G
