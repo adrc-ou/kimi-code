@@ -14,6 +14,7 @@ produce identical geometry, differing only in the characters they draw.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import pathlib
 import sys
@@ -33,6 +34,7 @@ if _TOOLS not in sys.path:
 # Colour and character truth now lives in ui.chroma and ui.glyph; the drawing primitives still live
 # in canvas, which step 1 empties. Names are imported explicitly rather than by star, so a reader
 # can tell which layer a figure comes from (M2, M11).
+from ui.app.registry import CardDef, build  # noqa: E402
 from ui.chroma.math import budget_ink, mix, pressure  # noqa: E402
 from ui.chroma.theme import THEME  # noqa: E402
 from ui.chroma.tokens import (  # noqa: E402
@@ -170,6 +172,18 @@ class BoardProps:
     calm_ink: str
 
 
+
+def _module_carddefs():
+    """Cards declared by enabled modules, read from their manifests.
+
+    Empty for now, and that is the point: the board used to hard-code ComfyUI in `d_module`, which
+    meant a second module required editing core. Step 7 fills this in from `module.json`; until then
+    the registry path is exercised by the foreign-module test rather than by a live module, so the
+    contract is real before the producer exists (M4).
+    """
+    return ()
+
+
 def props_from_fixtures() -> BoardProps:
     """Lift the static mock data into a props value. Step 5 replaces this with the real model."""
     return BoardProps(
@@ -191,15 +205,30 @@ def props_from_fixtures() -> BoardProps:
 
 # --------------------------------------------------------------------- layout --
 
-CARDS = {
-    "capacity": dict(w=1.00, min_w=42, min_h=12, tier=0),
-    "throughput": dict(w=1.00, min_w=42, min_h=12, tier=0),
-    "requests": dict(w=1.05, min_w=36, min_h=8, tier=1),
-    "lanes": dict(w=0.95, min_w=36, min_h=8, tier=1),
-    "alarms": dict(w=0.70, min_w=26, min_h=6, tier=1),
-    "stack": dict(w=0.62, min_w=24, min_h=6, tier=2),
-    "module": dict(w=0.50, min_w=22, min_h=6, tier=2),
-}
+# The seven approved cards, declared once. Geometry hints and painters used to live in two dicts
+# that had to be kept in step by hand; they are one `CardDef` each now, and `plan()` and
+# `draw_board()` read views of that single list (M4). Accents are declared here because they are
+# part of the approved picture -- see `GRANDFATHERED` in ui.app.registry for the one collision this
+# inherits and why it is not fixed silently.
+_CORE_CARDS = (
+    CardDef("capacity", ("CAPACITY",), "gauge", lambda *a, **k: None,
+            weight=1.00, min_w=42, min_h=12, tier=0, band=0, accent=ACC),
+    CardDef("throughput", ("THROUGHPUT",), "chart", lambda *a, **k: None,
+            weight=1.00, min_w=42, min_h=12, tier=0, band=0, accent=CYA),
+    CardDef("requests", ("IN FLIGHT",), "req", lambda *a, **k: None,
+            weight=1.05, min_w=36, min_h=8, tier=1, band=1, accent=AMB),
+    CardDef("lanes", ("LANES",), "lanes", lambda *a, **k: None,
+            weight=0.95, min_w=36, min_h=8, tier=1, band=1, accent=VIO),
+    CardDef("alarms", ("ALARMS",), "alert", lambda *a, **k: None,
+            weight=0.70, min_w=26, min_h=6, tier=1, band=1, accent=RED),
+    CardDef("stack", ("STACK",), "server", lambda *a, **k: None,
+            weight=0.62, min_w=24, min_h=6, tier=2, band=2, accent=GRN),
+    CardDef("module", ("MODULES",), "mod", lambda *a, **k: None,
+            weight=0.50, min_w=22, min_h=6, tier=2, band=2, accent=CYA),
+)
+
+CARDS = {c.id: {"w": c.weight, "min_w": c.min_w, "min_h": c.min_h, "tier": c.tier}
+         for c in _CORE_CARDS}
 # problems share a band with the work that caused them, so a short terminal
 # never clips the alarms card down to a single line
 BANDS = [["capacity", "throughput"], ["requests", "lanes", "alarms"],
@@ -227,7 +256,18 @@ def distribute(total, weights, gap):
 USABLE_BAND = 4
 
 
-def plan(W, H, draining=False):
+def plan(W, H, draining=False, cards=None, bands=None):
+    # Geometry hints and band membership both arrive from the registry rather than being read out of
+    # the module namespace, which is what lets a card declared by a module be placed by the same
+    # code
+    # that places the seven core ones. The defaults keep every existing caller -- and the golden
+    # grids -- exactly where they were (M4).
+    cards = cards if cards is not None else CARDS
+    bands = bands if bands is not None else BANDS
+    # The geometry hints arrive from the registry rather than being read out of the module
+    # namespace, which is what lets a card declared by a module be placed by the same code that
+    # places the seven core ones. The default keeps every existing caller -- and the golden
+    # grids -- exactly where they were (M4).
     """Every dimension is a fraction of the viewport with an absolute floor."""
     margin = clamp(round(W * 0.012), 1, 3)
     gutter = clamp(round(W * 0.014), 1, 4)
@@ -245,15 +285,15 @@ def plan(W, H, draining=False):
     ticker = 1 if H >= 20 else 0
     room = H - header - banner - footer - ticker
 
-    bands = [[c] for b in BANDS for c in b] if stacked else [list(b) for b in BANDS]
+    bands = [[c] for b in bands for c in b] if stacked else [list(b) for b in bands]
 
     def floor_of(b):
         # A chart degrades honestly one row at a time, so a band of charts may be cut
         # roughly in half. A list does not: one row under a header is not a list, it is
         # a card pretending to be one, so a list band keeps enough height to hold a
         # header plus two entries or it goes below the fold and says so.
-        base = max(CARDS[c]["min_h"] for c in b)
-        keep = .85 if any(CARDS[c]["tier"] for c in b) else .55
+        base = max(cards[c]["min_h"] for c in b)
+        keep = .85 if any(cards[c]["tier"] for c in b) else .55
         return clamp(int(base * keep), 3, 20)
 
     dropped = []
@@ -262,8 +302,8 @@ def plan(W, H, draining=False):
         if need <= room:
             break
         dropped = bands.pop() + dropped
-    weights = [sum(CARDS[c]["min_h"] * (1.0 if CARDS[c]["tier"] == 0 else
-                                        .74 - .07 * CARDS[c]["tier"]) for c in b) / len(b)
+    weights = [sum(cards[c]["min_h"] * (1.0 if cards[c]["tier"] == 0 else
+                                        .74 - .07 * cards[c]["tier"]) for c in b) / len(b)
                for b in bands]
     heights = distribute(room - gutter * (len(bands) - 1), weights, 0)
     for i, b in enumerate(bands):
@@ -296,7 +336,7 @@ def plan(W, H, draining=False):
     if not bands or min(heights) < USABLE_BAND:
         # Nothing can be drawn honestly. Report every card as below the fold so the
         # caller can say how much is missing, and let draw_board render the notice.
-        all_cards = [c for b in BANDS for c in b]
+        all_cards = [c for b in bands for c in b]
         return [], all_cards, dict(margin=margin, gutter=gutter, stacked=stacked,
                                    header=header, banner=banner, draining=draining,
                                    footer=footer, ticker=ticker, bands=[], heights=[],
@@ -305,7 +345,7 @@ def plan(W, H, draining=False):
     rects, y = [], header + banner
     for i, band in enumerate(bands):
         x = margin
-        widths = distribute(inner, [CARDS[c]["w"] for c in band], gutter)
+        widths = distribute(inner, [cards[c]["w"] for c in band], gutter)
         for c, w in zip(band, widths, strict=True):
             rects.append((c, x, y, w, heights[i]))
             x += w + gutter
@@ -893,8 +933,15 @@ def d_module(cv, x, y, w, h, g, p):
     cv.pop()
 
 
-DRAW = dict(capacity=d_capacity, throughput=d_throughput, requests=d_requests,
-            lanes=d_lanes, alarms=d_alarms, stack=d_stack, module=d_module)
+REGISTRY = build(
+    {c.id: dataclasses.replace(c, paint=p) for c, p in zip(
+        _CORE_CARDS, (d_capacity, d_throughput, d_requests, d_lanes, d_alarms, d_stack,
+                      d_module), strict=True)},
+    # a module's card lands here; nothing in this file needs to know it exists (M4)
+    module_cards=_module_carddefs())
+CARDS = {c.id: {"w": c.weight, "min_w": c.min_w, "min_h": c.min_h, "tier": c.tier}
+         for c in REGISTRY}
+DRAW = REGISTRY.painters()
 
 
 # --------------------------------------------------------------------- board --
@@ -913,7 +960,8 @@ def too_small_notice(cv, W, H, m):
 def draw_board(W, H, g, reg=None, draining=False, quiet=False, p=None, cache=None):
     p = p if p is not None else props_from_fixtures()
     cv = Canvas(W, H)
-    rects, dropped, m = plan(W, H, draining)
+    rects, dropped, m = plan(W, H, draining, cards=REGISTRY.layout(),
+                             bands=REGISTRY.bands())
     if m["too_small"]:
         too_small_notice(cv, W, H, m)
         return cv
