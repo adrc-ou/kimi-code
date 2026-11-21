@@ -33,9 +33,9 @@ if _TOOLS not in sys.path:
 # Colour and character truth now lives in ui.chroma and ui.glyph; the drawing primitives still live
 # in canvas, which step 1 empties. Names are imported explicitly rather than by star, so a reader
 # can tell which layer a figure comes from (M2, M11).
-from ui.chroma.math import budget_ink, mix, pressure  # noqa: E402  # noqa: E402
+from ui.chroma.math import budget_ink, mix, pressure  # noqa: E402
 from ui.chroma.theme import THEME  # noqa: E402
-from ui.chroma.tokens import (  # noqa: E402  # noqa: E402
+from ui.chroma.tokens import (  # noqa: E402
     ACC,
     AMB,
     AXIS,
@@ -55,7 +55,8 @@ from ui.chroma.tokens import (  # noqa: E402  # noqa: E402
 )
 from ui.figure import figlet_number  # noqa: E402
 from ui.flow.columns import cells, cells_fit, even_widths, longest  # noqa: E402
-from ui.glyph.width import run_width  # noqa: E402  # noqa: E402
+from ui.glyph.width import run_width  # noqa: E402
+from ui.grid import region  # noqa: E402
 from ui.grid.canvas import Canvas  # noqa: E402
 from ui.widget.calm import CALM, calm_frame  # noqa: E402
 from ui.widget.chart import area_chart  # noqa: E402
@@ -899,7 +900,7 @@ def too_small_notice(cv, W, H, m):
     cv.text(max(1, (W - run_width(short)) // 2), max(0, H // 2), short, fg=AMB)
 
 
-def draw_board(W, H, g, reg=None, draining=False, quiet=False, p=None):
+def draw_board(W, H, g, reg=None, draining=False, quiet=False, p=None, cache=None):
     p = p if p is not None else props_from_fixtures()
     cv = Canvas(W, H)
     rects, dropped, m = plan(W, H, draining)
@@ -935,8 +936,17 @@ def draw_board(W, H, g, reg=None, draining=False, quiet=False, p=None):
     for name, x, y, w, h in rects:
         if name == "alarms" and quiet:
             d_alarms(cv, x, y, w, h, g, p, alarms=[])   # the board with nothing wrong
-        else:
+            continue
+        if cache is None:
             DRAW[name](cv, x, y, w, h, g, p)
+            continue
+        # The key carries the card's own props and its rectangle, so a hit can only mean "this card,
+        # these values, here" -- which is the whole reason props had to arrive by value first.
+        key = region.Key(card=name, props=_card_props(name, p), geom=(x, y, w, h),
+                         register=id(g))
+        cache.note_rect(key, x, y, w, h)
+        cache.paint_card(cv, key, x, y, w, h,
+                         lambda n=name, a=(x, y, w, h): DRAW[n](cv, *a, g, p))
     if m["ticker"]:
         ty = H - m["footer"] - m["ticker"]
         cv.push(0, ty, W, 1)
@@ -1001,3 +1011,20 @@ def draw_board(W, H, g, reg=None, draining=False, quiet=False, p=None):
 
 
 # ----------------------------------------------------------- technique plates --
+
+
+def _card_props(name, p):
+    """The slice of the board's props one card actually reads, as a hashable value.
+
+    Per-card rather than the whole `BoardProps`, so a token-series tick does not invalidate the
+    capacity card: a key that changes whenever anything changes buys nothing over repainting.
+    """
+    return {
+        "capacity": (p.capacity_frac, p.rate_series, p.chart_reserve),
+        "throughput": (p.token_series, p.chart_reserve),
+        "requests": (p.requests, p.bar_mode),
+        "lanes": (p.lanes,),
+        "alarms": (p.alarms, p.calm_art),
+        "stack": (),
+        "module": (),
+    }[name]

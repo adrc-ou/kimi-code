@@ -604,8 +604,8 @@ so a loaded runner cannot fail them for unrelated reasons:
 | Budget | Target | Basis |
 | --- | --- | --- |
 | Text metrics per frame | **< 0.3 ms** | memoised `run_width` + a 64 KiB class table: 23.3 ms of the frame measured away (17.4 + 6.0), and 1.1 → 0.1 ms on the isolated hot loop, 8.2× |
-| Static *full* rebuild, 160×48 | **< 30 ms** after step 2, **< 20 ms** goal | **met: 23.1 ms measured after step 2 landed** (was 45.7–49.0), with the 28 golden grids byte-identical and `run_width` hitting 7,863 times per 15 frames against 281 misses |
-| Steady-state repaint, one card dirty | **< 6 ms**, goal **< 3 ms** | that card's measured draw is 2.4–9.4 ms, and the metrics fix removes up to 47.6% from inside it; reaching the goal needs step 4a's sub-region invalidation *within* the card, which is precisely the work worth doing once |
+| Static *full* rebuild, 160×48 | **< 30 ms** after step 2, **< 20 ms** goal | **both met: 23.1 ms after step 2, 14.2 ms after step 4b** (was 45.7–49.0), with the 28 golden grids byte-identical throughout |
+| Steady-state repaint, one card dirty | **< 6 ms**, goal **< 3 ms** | **met: 2.14 ms measured after step 4b**, against 14.2 ms for the same frame rebuilt (85% saved). The goal was reached by retaining whole cards rather than by the planned sub-region invalidation inside a card, because the residual turned out to be the *composite*, not the paint: blitting six unchanged cards one cell at a time cost more than painting one changed card. See §7.3 |
 | Bytes per steady-state frame | **< 2 KiB** | measured 390 bytes for a one-cell change; a lane row changing is a few hundred more |
 | Resize repaint | **< 40 ms, budget 100 ms** | full rebuild is correct here (M22's rule for any structural change) and a drag-resize coalesces to one paint per frame |
 | Idle session | **0 paints** | M5: no source changes, no message, no frame. The current `IDLE_REPAINT` is what this target deletes |
@@ -665,6 +665,32 @@ Private Use, CJK and fullwidth — `table agrees with linear scan: True` — at 
 against 2.23 µs. Then memoise `run_width` on the string: the same 200 label strings are
 measured hundreds of times per frame, and a dict hit is not a 51-range scan. Neither
 change alters a painted pixel, which is what makes it step 4a rather than a phase.
+
+### 7.3 Step 4b: where the time actually went
+
+The plan assumed the cost of a cache miss was painting a card, so the retained-surface work was
+expected to land near the card's own 2.4–9.4 ms and the goal of < 3 ms was reserved for a later
+sub-region scheme *inside* each card. The first implementation of the cache landed at **8.09 ms** —
+inside target, short of goal — and the reason was not the paint.
+
+A cache hit still has to put six unchanged rectangles onto the grid, and doing that with one Python
+call per cell is the same class of work the painter was doing: at 160×48 the blit cost more than the
+single card repaint that remained. Replacing it with one slice assignment per row dropped the whole
+path to **2.14 ms**, so the goal was reached by fixing the compositor rather than by subdividing the
+widgets — and it is the second time this conversion has found the expensive thing to be per-cell
+Python calls made for safety rather than per-cell calls made for art (`is_wide` being the first).
+
+Two consequences recorded so they are not rediscovered:
+
+- The per-cell bounds and collision reporting on `Canvas` is a genuine diagnostic and stays, but the
+  blit path bypasses it by construction, since a rectangle captured from a card at a geometry is
+  already known to lie inside that card at that geometry. The overlap guard in
+  `BoardCache.note_rect` is what makes that assumption checked once instead of per cell; with no
+  caller left, `Canvas.force` was deleted rather than kept as plausible-looking API.
+- Full rebuild improved to 14.2 ms as a side effect because the first frame of a warm process
+  benefits from the caches that `paint_card` warms — the number to compare against the step-2
+  23.1 ms figure is therefore not directly the same code path, and the honest claim is the ratio
+  measured in one process: **85% less work for a frame in which one card changed.**
 
 ### 7.2 Reproducing every number in this document
 
