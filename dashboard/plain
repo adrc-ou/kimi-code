@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# The dashboard, fallback tier: no font beyond a normal monospace is required.
+# Same layout, same colours, same geometry -- only the glyph characters differ, and the
+# build test fails if anything else does.
+set -euo pipefail
+cd "$(dirname "$0")"
+exec python3 app.py --tier plain "$@"

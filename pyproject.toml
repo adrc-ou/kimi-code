@@ -18,6 +18,15 @@ known-first-party = ["local_engine_contract"]
 "tests/*" = ["S105", "S106"]
 "modules/*/tests/*" = ["S105", "S106"]
 "proxy/model_proxy.py" = ["E402", "I001"]
+# The dashboard's conformance checker deliberately imports the whole vocabulary
+# under test rather than enumerating it: it asserts properties of the rendered picture
+# (borders, chart axes, tier parity, the ANSI round trip), and a checker that had to be
+# updated whenever the board gained a helper would silently check less than the board
+# draws. F403/F405 is the ambiguity that costs, paid back by coverage that cannot rot.
+# S105 fires on the dashboard's mock session URL: a fixture string whose token is
+# literally "<redacted-in-mockup>", not a credential.
+"dashboard/spec.py" = ["F403", "F405"]
+"dashboard/board.py" = ["S105"]
 
 # Serena keeps a pyright language server alive for this project, and pyright answers to
 # `pyrightconfig.json` or this section — never to `.gitignore`, which is why ruff needs nothing

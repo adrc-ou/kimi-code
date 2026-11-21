@@ -52,7 +52,7 @@ jobs:
             echo '::error::launcher tests skipped rather than executing; they must run in CI'
             exit 1
           fi
-      - run: python -m compileall -q proxy scripts search-adapter tests tools modules container
+      - run: python -m compileall -q proxy scripts search-adapter dashboard tests tools modules container
       - run: ruff check .
       - run: python scripts/check_locks.py
       - run: python scripts/check_mcp_contracts.py

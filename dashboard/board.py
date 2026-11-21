@@ -1,0 +1,935 @@
+#!/usr/bin/env python3
+"""The dashboard board: responsive plan, widget painting, and the static fixture data.
+
+This is the approved mockup, layout rules and all, lifted out of the preview generator
+so the terminal and the HTML pages are drawn by one implementation rather than two that
+merely agree. Every dimension here is a fraction of the viewport with an absolute floor;
+nothing is authored at a fixed size. The data below is frozen on purpose -- the live
+feeds arrive later, and the shape of a row is what this file is responsible for.
+
+`tests/test_dashboard_board.py` is what keeps it honest: no draw may cross a card
+border, every glyph role must occupy exactly one cell, and the two glyph tiers must
+produce identical geometry, differing only in the characters they draw.
+"""
+
+from __future__ import annotations
+
+import math
+
+from canvas import (  # noqa: E402
+    ACC,
+    AMB,
+    AXIS,
+    CALM,
+    CYA,
+    DANGER,
+    DIM,
+    FAINT,
+    GRN,
+    ORG,
+    RED,
+    S1,
+    S2,
+    TXT,
+    VIO,
+    VOID,
+    WHITE,
+    Canvas,
+    area_chart,
+    budget_ink,
+    calm_frame,
+    card,
+    cells,
+    cells_fit,
+    even_widths,
+    figlet_number,
+    longest,
+    meter,
+    meter_group,
+    mix,
+    pressure,
+    row_band,
+    run_width,
+    stale,
+    status_mark,
+)
+
+# ------------------------------------------------------------------ mock data --
+
+def history(points=240, base=150, amp=110, wobble=.6, seed=1.1, spike=None, floorv=2):
+    out = []
+    for i in range(points):
+        t = i / points
+        v = (base + amp * (0.5 + 0.5 * math.sin((t * 3.1 + seed) * math.pi)) * math.cos(t * 2.2)
+             + amp * wobble * 0.5 * math.sin((t * 11.0 + seed * 2) * math.pi))
+        if spike and spike[0] - .05 < t < spike[0] + .05:
+            v += spike[1] * (1 - abs(t - spike[0]) / .05)
+        out.append(max(floorv, round(v)))
+    return out
+
+
+TIME_MARKS = [(0.0, "-10m"), (0.5, "-5m"), (1.0, "now")]
+# The legend degrades by named tiers rather than by truncation, and plan() reads the
+# same list to decide whether the footer needs a second row: one owner for the
+# string, or the layout decides on a width that the drawing never uses.
+# one entry per tier, and every tier is the same list of bindings -- the plan picks
+# a footer height from the shortest named tier, so the shape must stay measurable
+KEYS = (["[r] requests", "[s] stack", "[e] events", "[a] alarms", "[l] logs",
+         "[c] comfy", "[k] awake", "[x] stop when finished", "[q] quit"],
+        ["[r] req", "[s] stack", "[a] alarms", "[l] logs", "[c] comfy", "[k] awake",
+         "[x] stop idle", "[q] quit"],
+        ["[?] keys", "[x] stop idle", "[q] quit"],
+        ["[?] keys", "[q] quit"])
+# Cards in one band reserve the same number of rows below their plot, so the two
+# charts share a baseline instead of each floating at its own height.
+CHART_RESERVE = 6
+# Smoothed: a real workload has few samples per column, so a mock that jitters
+# every column reads as a barcode instead of a trend.
+RATE_SERIES = history(240, 150, 96, .18, 1.1, spike=(.72, 150))
+TOK_SERIES = history(240, 36, 18, .16, 2.6, spike=(.45, 26), floorv=6)
+REQUESTS = [
+    ("long", "9f0c", "streaming", "3.2s", "118.2k/196.6k", .60, "31.2/s", GRN),
+    ("long", "a17d", "queued", "41.0s", "no permit", .00, "—", AMB),
+    ("sub", "41a2", "streaming", "12.4s", "54.9k/55.8k", .98, "24.1/s", RED),
+    ("sub", "b3e0", "streaming", "9.8s", "31.0k/55.8k", .56, "28.7/s", GRN),
+    ("sub", "c9f1", "retrying", "2.1s", "22.4k/55.8k", .40, "503 1/3", ORG),
+    ("sub", "d28f", "streaming", "6.7s", "18.9k/55.8k", .34, "26.4/s", GRN),
+    ("sub", "e6b3", "streaming", "4.4s", "40.2k/55.8k", .72, "19.8/s", GRN),
+    ("sub", "f0a7", "admitted", "0.6s", "9.1k/55.8k", .16, "warming", ACC),
+    ("long", "0c19", "queued", "12.8s", "no permit", .00, "\u2014", AMB),
+]
+ALARMS_NOW = [
+    ("rate window", ("178k/180k   queueing shortly", "178k/180k   queueing",
+                     "178k/180k"), 14),
+    ("provider backoff", ("lane=long   attempt 2   next 8s", "lane=long   next 8s",
+                          "lane=long"), 33),
+    ("subagent permits", ("5 of 5   3 queued", "5/5   3 queued", "3 queued"), 51),
+    ("context budget", ("226k of 332k reserved", "226k/332k", "226k/332k"), 8)]
+CALM_ART = "hills"       # the gallery at the bottom of each preview page picks from one
+CALM_QUIET = "41m"       # how long it has been since an alarm last fired
+CAP_FRAC = .681          # share of the in-flight pool reserved right now
+# Whether a per-request bar draws the empty part of its row.
+#
+# Decided, undecided, then decided again by the A/B (preview-ab.html) at the *current*
+# colours. Without the channel the five rows fuse into one blue wedge, because every
+# bar shares a left edge and a hue -- the exact defect the channel is there to break.
+# With it, each row ends in dark track and reads as its own bar. The "shared total"
+# objection I raised when turning it off does not hold: a track is that request's own
+# 100%, and the bright head says how close it is to it.
+# How a per-request row shows "how full is this request" -- the only switch for it
+# side by side in preview-ab.html because two earlier judgements about this were made
+# from single renders and reversed by the next one.
+#   "channel" : blue wash + bright head + the empty track, eight cells wide
+#   "bar"     : the same without the empty track
+#   "numbers" : no bar at all; the carried figures hold the column, and `phase` is
+#               the column this costs at 160 -- the reason it is not the default
+BAR_MODE = "channel"
+BAR_COLS = {"channel": 8, "bar": 8, "numbers": 13}
+CALM_INK = GRN           # the colour of a calm mark: state, not the card's identity
+LANES = [("primary", "0", "0", "262,144", "0.0%", 16),
+         ("long", "2", "2", "965,536", "27.9%", 16),
+         ("subagent", "5", "3", "66,500 ea", "33.2%", 16)]
+
+# --------------------------------------------------------------------- layout --
+
+CARDS = {
+    "capacity": dict(w=1.00, min_w=42, min_h=12, tier=0),
+    "throughput": dict(w=1.00, min_w=42, min_h=12, tier=0),
+    "requests": dict(w=1.05, min_w=36, min_h=8, tier=1),
+    "lanes": dict(w=0.95, min_w=36, min_h=8, tier=1),
+    "alarms": dict(w=0.70, min_w=26, min_h=6, tier=1),
+    "stack": dict(w=0.62, min_w=24, min_h=6, tier=2),
+    "module": dict(w=0.50, min_w=22, min_h=6, tier=2),
+}
+# problems share a band with the work that caused them, so a short terminal
+# never clips the alarms card down to a single line
+BANDS = [["capacity", "throughput"], ["requests", "lanes", "alarms"],
+         ["stack", "module"]]
+
+
+def clamp(v, lo, hi):
+    return max(lo, min(hi, v))
+
+
+def distribute(total, weights, gap):
+    usable = total - gap * (len(weights) - 1)
+    s = sum(weights) or 1
+    raw = [usable * w / s for w in weights]
+    out = [int(r) for r in raw]
+    for i in sorted(range(len(raw)), key=lambda k: raw[k] - int(raw[k]),
+                    reverse=True)[:usable - sum(out)]:
+        out[i] += 1
+    return out
+
+
+# A card needs a title row, a rail row, and at least two rows of content; below that it
+# is a border with nothing inside, and the honest response is to say the window is too
+# small rather than to draw a broken board.
+USABLE_BAND = 4
+
+
+def plan(W, H, draining=False):
+    """Every dimension is a fraction of the viewport with an absolute floor."""
+    margin = clamp(round(W * 0.012), 1, 3)
+    gutter = clamp(round(W * 0.014), 1, 4)
+    inner = W - 2 * margin
+    stacked = inner < 2 * 40 + gutter
+    # one header line, always. The second line exists only in drain mode, and it is
+    # a banner with one message rather than a strip of status trivia.
+    header = 1
+    banner = 1 if draining else 0
+    # a second footer row is bought, not given: it is there when the token cannot
+    # share one line with even the shortest *named* legend, and the terminal has a
+    # row to spare. Below 30 rows the board's own content outranks the legend.
+    named_min = max(run_width(i) for i in KEYS[2]) * len(KEYS[2]) + run_width(TOKEN_TEXT)
+    footer = 2 if (H >= 30 and (W >= 96 or W < named_min)) else 1
+    ticker = 1 if H >= 20 else 0
+    room = H - header - banner - footer - ticker
+
+    bands = [[c] for b in BANDS for c in b] if stacked else [list(b) for b in BANDS]
+
+    def floor_of(b):
+        # A chart degrades honestly one row at a time, so a band of charts may be cut
+        # roughly in half. A list does not: one row under a header is not a list, it is
+        # a card pretending to be one, so a list band keeps enough height to hold a
+        # header plus two entries or it goes below the fold and says so.
+        base = max(CARDS[c]["min_h"] for c in b)
+        keep = .85 if any(CARDS[c]["tier"] for c in b) else .55
+        return clamp(int(base * keep), 3, 20)
+
+    dropped = []
+    while len(bands) > 1:
+        need = sum(floor_of(b) for b in bands) + gutter * (len(bands) - 1)
+        if need <= room:
+            break
+        dropped = bands.pop() + dropped
+    weights = [sum(CARDS[c]["min_h"] * (1.0 if CARDS[c]["tier"] == 0 else
+                                        .74 - .07 * CARDS[c]["tier"]) for c in b) / len(b)
+               for b in bands]
+    heights = distribute(room - gutter * (len(bands) - 1), weights, 0)
+    for i, b in enumerate(bands):
+        heights[i] = max(heights[i], floor_of(b))
+    over = sum(heights) + gutter * (len(bands) - 1) - room
+    for i in sorted(range(len(heights)), key=lambda k: -heights[k]):
+        if over <= 0:
+            break
+        take = min(over, heights[i] - floor_of(bands[i]))
+        heights[i] -= take
+        over -= take
+    # A band may never spill past the bottom of the window, however much it wants. The
+    # floors above are the smallest height each band can be drawn at and still be
+    # legible, so when they no longer fit the answer is to send a band below the fold
+    # -- the same rule that governs width -- and not to let geometry lie.
+    while len(bands) > 1 and sum(heights) + gutter * (len(bands) - 1) > room:
+        dropped = bands.pop() + dropped
+        heights.pop()
+        weights.pop()
+    if sum(heights) + gutter * (len(bands) - 1) > room:
+        # one band left and it still does not fit: it takes what there is, down to a
+        # single row, because a card with no rows is a border and nothing else
+        room_for_band = max(1, room - gutter * (len(bands) - 1))
+        heights = [min(h, room_for_band) for h in distribute(
+            room_for_band, weights or [1], 0)]
+        over = sum(heights) + gutter * (len(bands) - 1) - room
+        if over > 0:
+            heights[-1] = max(1, heights[-1] - over)
+
+    if not bands or min(heights) < USABLE_BAND:
+        # Nothing can be drawn honestly. Report every card as below the fold so the
+        # caller can say how much is missing, and let draw_board render the notice.
+        all_cards = [c for b in BANDS for c in b]
+        return [], all_cards, dict(margin=margin, gutter=gutter, stacked=stacked,
+                                   header=header, banner=banner, draining=draining,
+                                   footer=footer, ticker=ticker, bands=[], heights=[],
+                                   W=W, H=H, too_small=True)
+
+    rects, y = [], header + banner
+    for i, band in enumerate(bands):
+        x = margin
+        widths = distribute(inner, [CARDS[c]["w"] for c in band], gutter)
+        for c, w in zip(band, widths, strict=True):
+            rects.append((c, x, y, w, heights[i]))
+            x += w + gutter
+        y += heights[i] + gutter
+    return rects, dropped, dict(margin=margin, gutter=gutter, stacked=stacked,
+                                header=header, banner=banner, draining=draining,
+                                footer=footer, ticker=ticker,
+                                bands=bands, heights=heights, W=W, H=H, too_small=False)
+
+
+# ---------------------------------------------------------------------- cards --
+
+def d_capacity(cv, x, y, w, h, g, frac=CAP_FRAC):
+    ix, iy, iw, ih = card(cv, x, y, w, h, g, title=f"{g['gauge']} CAPACITY", accent=ACC)
+    last = y + h - 2
+    pct = f"{frac * 100:.1f}%"
+    # the percentage is this card's headline, so it gets the same treatment as the
+    # throughput one: a large smblock readout, colour-coded by how close the pool is
+    # to gone, with the absolute figures beside it
+    # the figures are derived from the same number as the headline, and not written
+    # out beside it: a card that prints 99.7% above "226,410 / 332,500" is two mocks
+    # wearing one border, and that is exactly the inconsistency a static demo hides
+    val = f"{round(332500 * frac):,} / 332,500"
+    # thirteen interior rows is what the big readout costs: five for itself, four for
+    # a plot that still reads as a plot, three meters, and the seam between them.
+    # Below that the number is worth more as text than as an ornament.
+    want_num = iw >= 32 and (last - iy + 1) >= 13
+    if want_num:
+        dw = figlet_number(cv, ix, iy, pct, budget_ink(frac), dot_at=12)
+        col = ix + dw + 3
+        # the figures keep the graph's right edge, not the card's: the plot below is
+        # what they describe, and the two must end on the same column
+        room = ix + iw - col - 1
+        right = longest(room, val, f"{332500 * frac / 1000:.1f}k / 332.5k",
+                        f"{332500 * frac / 1000:.1f}k/332.5k",
+                        f"{332500 * frac / 1000:.1f}k")
+        if right and run_width(right) + 2 <= room:
+            cv.right(ix + iw, iy + 1, right, fg=TXT)
+            # the label is a caption for the figure, not a field beside it: it hangs
+            # off the same edge, one row down, and the graph below starts on that edge
+            lab = longest(room, "tokens reserved", "reserved", "in flight")
+            if lab:
+                cv.right(ix + iw, iy + 2, lab, fg=DIM)
+        top = iy + 5
+    else:
+        top = iy + 1
+        if iw >= 46:
+            cv.text(ix, iy, "tokens reserved", fg=DIM)
+            val2 = val
+            cv.right(ix + iw, iy, pct, fg=pressure(frac))
+            cv.right(ix + iw - run_width(pct) - 3, iy,
+                     longest(iw - run_width(pct) - run_width("tokens reserved") - 6,
+                             val2, "226.4k / 332.5k", "226.4k"), fg=TXT)
+        else:
+            cv.fit(ix, iy, longest(iw, f"reserved {val}  {pct}",
+                                   f"reserved {332500 * frac / 1000:.1f}k/332.5k",
+                                   f"{332500 * frac / 1000:.1f}k / 332.5k"), fg=TXT)
+    budget = last - top + 1
+    want_meters = 3 if iw >= 24 else 0
+    want_notes = max(0, min(2, CHART_RESERVE - want_meters - 1))
+    if budget < want_meters + want_notes + 6:
+        want_notes = 0
+    notes = [[["counters 3/3", "3/3"], ["alone \u2265 350k", "\u2265 350k"],
+              ["running alone: no", "alone: no", "no"]],
+             [["rate waits 12", "waits 12"], ["guard rejections 0", "rejected 0"],
+              ["policy errors 0", "errors 0"]]]
+    notes = [n for n in notes if n][:want_notes]
+    gap = 1 if want_meters else 0
+    note_gap = 1 if want_meters and notes else 0
+    ch_rows = budget - want_meters - len(notes) - gap - note_gap
+    if ch_rows < 4:                       # give up the notes before the chart
+        ch_rows = budget - want_meters - gap
+        notes = []
+        note_gap = 0
+    if ch_rows >= 4 and iw >= 26:      # a short plot drops its own limit line
+        area_chart(cv, ix, top, iw, ch_rows, RATE_SERIES, ceiling=332, unit="{}k",
+                   marks=TIME_MARKS)
+        row = top + ch_rows + gap
+    else:
+        row = top
+    if want_meters and row + 2 <= last:
+        meter_group(cv, ix, row, [("out/min", 178200, 180000),
+                                  ("requests", 4, 16),
+                                  ("subagent", 5, 5)], iw)
+        row += want_meters
+    elif row <= last:
+        # three meters need three rows; a card given two must still name all three
+        # limits, or it is a titled box about nothing
+        alt = _pack(iw, ("out/min 178.2k/180k   requests 4/16   subagent 5/5",
+                         "out/min 178.2k/180k   4/16 req   5/5 sub",
+                         "178.2k/180k out/min", "at the rate limit", "saturated"))
+        if alt:
+            cv.text(ix, row, alt, fg=pressure(.99))
+            row += 1
+    for k, note in enumerate(notes):      # bottom-anchored, so no dead rows are left
+        yy = last - len(notes) + 1 + k
+        if yy <= last:
+            cells(cv, ix, yy, iw, note, fgs=[FAINT] * len(note))
+    cv.pop()
+
+
+def _pack(iw, options):
+    """The best phrasing of one line that fits, or None if even the shortest will not."""
+    got = longest(iw, *options)
+    return got or None
+
+
+def d_throughput(cv, x, y, w, h, g):
+    ix, iy, iw, ih = card(cv, x, y, w, h, g, title=f"{g['chart']} THROUGHPUT", accent=CYA)
+    last = y + h - 2
+    # Four lines, not five: every note row is a row taken from the plot, and a
+    # figure that only ever reads zero (stalls, timeouts) belongs in ALARMS.
+    # one row per fact group, and every row divides the card into equal columns:
+    # left-aligned pairs left the whole right-hand third of the widget empty
+    notes = [c for c in (
+        [["busy 18m 04s of 2h 14m", "busy 18m 04s"],
+         ["82% of the window idle", "82% idle"]],
+        [["images 12 evicted", "12 evicted"], ["4.1 MB freed", "4.1 MB"],
+         ["2 forced re-reads", "2 forced"], ["3 pending", "3"]],
+        [["1,284 requests this session", "1,284 requests"], ["12 retried", "12"],
+         ["0 refused", "0"]],
+        [["first token p50 0.4s", "p50 0.4s"], ["p95 6.4s"], ["p99 12.2s"]],
+    ) if c]
+    # the numeral is four rows plus a clear one, and it is only worth them if the
+    # plot below still has five rows of its own
+    want_num = iw >= 24 and (last - iy + 1) - 6 >= 5
+    if want_num:
+        # twelve columns of reservation before the point: three integer digits (nine)
+        # plus the point itself (three). Below that the point holds its column as the
+        # value changes shape; past it the readout grows right rather than clip.
+        dw = figlet_number(cv, ix, iy, "28.4", CYA, dot_at=12)
+        col = ix + dw + 3
+        if col + 10 < ix + iw:
+            # peak and avg only: the request total lives in the notes, and repeating
+            # a figure in the same card invites two readings of the same number
+            avail = ix + iw - col - 1
+            tag = "4 unmeasured"
+            show_tag = avail >= run_width(tag) + 14
+            room = avail - (run_width(tag) + 3 if show_tag else 0)
+            if show_tag:
+                cv.right(ix + iw - 1, iy, tag, fg=FAINT)
+            for k, opts in enumerate((("peak 61.4", "peak 61"), ("avg 22.1", "avg 22"),
+                                      ("tokens/sec", "tok/s"))):
+                if room <= 0:
+                    break
+                lbl = longest(room, *opts)
+                if lbl:
+                    cv.text(col, iy + 1 + k, lbl, fg=DIM if k == 2 else FAINT)
+        top = iy + 6            # four glyph rows, one plate row, one clear row
+    elif iw >= 12:
+        # the plain number waits until the plot is decided, so a card that ends up
+        # printing the summary line does not print "28.4" twice into the same box
+        top = iy + 1
+        inline = True
+    else:
+        cv.fit(ix, iy, "28.4 tok/s", fg=CYA)
+        top = iy + 1
+        inline = False
+    # The plot takes every row between the numeral and a fixed reserve, so its
+    # baseline lines up with the neighbouring card's plot rather than floating.
+    budget = max(0, last - top + 1)
+    inline = want_num or inline
+    target = min(len(notes), CHART_RESERVE - 1)
+    for keep in (target, target - 1, target - 2, 1, 0):
+        keep = max(0, keep)
+        ch_rows = budget - keep - (1 if keep else 0)
+        if ch_rows >= 4 or keep == 0:
+            break
+    # one row of plot and a row of time labels is a line, not a chart: below four
+    # rows the profile says nothing a number does not say better
+    if ch_rows >= 4 and iw >= 20:
+        # the plot wears the card's own accent: a second hue inside one widget makes
+        # the eye ask which of the two is the subject
+        area_chart(cv, ix, top, iw, ch_rows, TOK_SERIES, unit="{}", marks=TIME_MARKS,
+                   colour=CYA)
+        if inline and not want_num:
+            pass
+    elif inline:
+        top = iy
+        ch_rows = 0
+    if ch_rows >= 4:
+        if not want_num and inline:
+            cv.text(ix, iy, "28.4", fg=CYA)
+            unit = _pack(iw - 6, ("tokens/sec", "tok/s"))
+            if unit:
+                cv.text(ix + 6, iy, unit, fg=DIM)
+        for k, line in enumerate(notes[:keep]):
+            yy = last - keep + 1 + k
+            cells(cv, ix, yy, iw, line,
+                  fgs=[FAINT if k < 2 else mix(VIO, TXT, .25)] * len(line))
+    else:
+        # no plot and no plate: spend every row the card was given on the numbers a
+        # plot would have summarised, rather than leaving a titled box half empty
+        lines = [["28.4 tok/s"], ["peak 61.4"], ["avg 22.1"], ["1,284 requests"]] + notes
+        for k, ln in enumerate(lines):
+            if not ln or iy + k > last:
+                break
+            cells(cv, ix, iy + k, iw, ln, fgs=[CYA if k == 0 else FAINT] * len(ln))
+    cv.pop()
+
+
+# how much of a card's surplus width each column may claim. A bar encodes a ratio
+# already printed elsewhere, so it takes none of it; the words take the rest.
+GROW = {"bar": 0.0}
+
+
+def layout_columns(iw, cols, gap=1):
+    """Fit the columns the card can afford, dropping the least useful first.
+
+    cols is [(name, width, drop_rank)] in display order. Display order and sacrifice
+    order are different things: a table that sheds its most informative column merely
+    because it sits on the right is a table that reads worse at exactly the sizes
+    where it already has the least room.
+    """
+    keep = {c[0] for c in cols}
+    while len(keep) > 1:
+        need = sum(c[1] for c in cols if c[0] in keep) + gap * (len(keep) - 1)
+        if need <= iw:
+            break
+        worst = min((c for c in cols if c[0] in keep), key=lambda c: c[2])
+        keep.discard(worst[0])
+    kept = [(n, wd) for n, wd, _r in cols if n in keep]
+    # The columns own the row: leftover width is shared out in proportion to each
+    # column's content, so the table fills the card instead of ending early and
+    # leaving a strip of empty ground down its right side.
+    base = [wd for _n, wd in kept]
+    weights = [GROW.get(n, 1.0) * wd for n, wd in kept]
+    extra = iw - (sum(base) + gap * max(0, len(kept) - 1))
+    if extra > 0:
+        share = distribute(extra, weights, 0)
+        base = [w + a for w, a in zip(base, share, strict=False)]
+    out, at = [], 0
+    for (n, _wd), wd in zip(kept, base, strict=False):
+        out.append((n, at, wd))
+        at += wd + gap
+    return out
+
+
+def d_requests(cv, x, y, w, h, g):
+    total = len(REQUESTS)
+    ix, iy, iw, ih = card(cv, x, y, w, h, g,
+                          title=f"{g['req']} IN FLIGHT" +
+                          (f" {total}" if total > 4 else ""), accent=AMB)
+    last = y + h - 3
+    # rank = keep priority; the lowest is sacrificed first. A number you cannot
+    # attribute to a request is useless, so identity outranks prose and width.
+    # carried is the first to go because the bar is that same ratio already drawn;
+    # phase survives longer because no other column says "queued" or "retrying"
+    use_bar = BAR_MODE != "numbers"
+    spec = [("lane", 7, 3), ("id", 5, 7), ("phase", 9, 2), ("elapsed", 8, 5),
+            ("carried", 13, 1 if use_bar else 6), ("bar", BAR_COLS[BAR_MODE],
+                                                    6 if use_bar else 1),
+            ("rate", 8, 4)]
+    # amount columns are right-aligned so their digits line up per column; word
+    # columns are not, because a ragged right edge is what makes a word scannable
+    align = {"lane": "l", "id": "l", "phase": "l", "elapsed": "r", "carried": "r",
+             "rate": "r"}
+    cols = layout_columns(iw, spec)
+    at = {n: (a, wd) for n, a, wd in cols}
+    row0 = iy
+    if last - iy >= 3 and len(at) >= 3:
+        for name, (a, wd) in at.items():
+            # a heading sits over the same edge as its values, or the column reads
+            # as two different alignments fighting
+            if align.get(name) == "r":
+                cv.right(ix + a + wd, row0, name, fg=AXIS)
+            else:
+                cv.text(ix + a, row0, name, fg=AXIS)
+        row0 += 1
+    fields = {"lane": lambda r: r[0], "id": lambda r: r[1], "phase": lambda r: r[2],
+              "elapsed": lambda r: r[3], "carried": lambda r: r[4], "rate": lambda r: r[6]}
+    # nearest its limit first: a summary that lists four of nine has to pick, and
+    # the ones an operator would act on are the ones about to run out of room
+    rows = sorted(REQUESTS, key=lambda r: -r[5])
+    shown = 0
+    for i, req in enumerate(rows):
+        yy = row0 + i
+        if yy > last:
+            break
+        shown += 1
+        row_band(cv, ix, yy, iw, i)
+        for name, (a, wd) in at.items():
+            if name == "bar":
+                meter(cv, ix + a, yy, wd, "", req[5] * 100, 100, bare=True,
+                      wash=ACC, groove=(BAR_MODE == "channel"))
+            elif name == "rate":
+                cv.right(ix + a + wd, yy, fields[name](req), fg=req[7])
+            elif align.get(name) == "r":
+                cv.right(ix + a + wd, yy, fields[name](req), fg=DIM)
+            else:
+                cv.text(ix + a, yy, fields[name](req)[:wd], fg=DIM if name != "id"
+                        else mix(TXT, S1, .18))
+    # the bottom line says what the table could not show, so a clipped card never
+    # implies an empty one
+    waits = [r for r in REQUESTS if r[5] == 0]
+    hidden = total - shown
+    # one fact per column, spelled out rather than joined and split again: a "column"
+    # holding two facts truncates into one of them and the other disappears
+    facts = []
+    if hidden:
+        facts += [[f"+{hidden} more", f"+{hidden}"], ["[r] all", "[r]"]]
+    if waits:
+        slowest = max(waits, key=lambda r: float(r[3].rstrip("s")))
+        facts += [[f"{len(waits)} waiting", f"{len(waits)} wait"],
+                  [f"longest {slowest[3]}", slowest[3]]]
+    facts += [["admission p99 12.2s", "p99 12.2s", "p99"]]
+    # the note sits under the last row it describes, not at the bottom of the card:
+    # a gap between the title and the line that explains it reads as a broken table
+    if facts:
+        for k in range(len(facts), 0, -1):        # most important first, fewest kept
+            if cells_fit(iw, facts[:k]):
+                break
+        cells(cv, ix, min(row0 + shown, y + h - 2), iw, facts[:k], fgs=[FAINT] * k)
+    cv.pop()
+    return dict(rows=shown)
+
+
+def d_lanes(cv, x, y, w, h, g):
+    ix, iy, iw, ih = card(cv, x, y, w, h, g, title=f"{g['lanes']} LANES", accent=VIO)
+    last = y + h - 2
+    wide = iw >= 42
+    reserved = {"primary": (0, 262144), "long": (742000, 965536),
+                "subagent": (199500, 332500)}
+    row = iy
+    LANES_ALIGN = ["l", "r", "r", "r", "r"]
+    LANES_HEAD = [["lane"], ["act"], ["q"], ["reservation", "reserve", "resv"],
+                  ["share", "shr"]]
+    if last - row >= 4 and wide:
+        cells(cv, ix, row, iw, LANES_HEAD, aligns=LANES_ALIGN,
+              fgs=[AXIS] * len(LANES_HEAD))
+        row += 1
+    for name, a, q, res, share, cap in LANES:
+        if row > last:
+            break
+        cols = ([[name], [a], [q], [res], [share]] if wide else
+                [[name[:5]], [a], ["/" + str(cap)], [share]])
+        cells(cv, ix, row, iw, cols,
+              aligns=LANES_ALIGN if wide else ["l", "r", "l", "r"],
+              fgs=[mix(TXT, S1, .15)] * len(cols))
+        row += 1
+    if iw >= 30 and last - row >= len(LANES) + 1:   # what each lane holds right now
+        cv.fit(ix, row, longest(iw, "reserved against worst case", "reserved"), fg=AXIS)
+        row += 1
+        meter_group(cv, ix, row,
+                    [(n, held, cap) for n, (held, cap) in reserved.items()], iw)
+        row += len(LANES)
+    for line, col in (
+        (_pack(iw - 2, ("conversation 41a2   63 turns   1.24M in / 318k out   12 evictions",
+                        "conversation 41a2   63 turns   1.24M / 318k",
+                        "conversation 41a2   63 turns", "conv 41a2")), VIO),
+        (_pack(iw, ("agent opens on long   main lane holds 965,536 worst case",
+                    "agent opens on long   exclusive at 350k", "agent opens on long")), DIM),
+        (_pack(iw, ("counters shared by all three lanes   332,500 in flight in total",
+                    "one shared pool: 332,500 tokens in flight", "shared pool 332,500")), FAINT),
+        (_pack(iw, ("alone at full size: no   rate window 180,000 out/min",
+                    "rate window 180,000 out/min", "180k out/min")), FAINT),
+        (_pack(iw, ("subagent ceiling 5   set by the tightest provider rule",
+                    "subagent ceiling 5", "ceiling 5")), FAINT),
+        (_pack(iw, ("18 requests admitted this session   0 refused",
+                    "18 admitted   0 refused", "18 admitted")), FAINT),
+        (_pack(iw, ("reservation is the worst case a lane could ever hold",
+                    "reservation = worst case", "worst case"),), FAINT),
+    ):
+        if line and row <= last:
+            cv.put(ix, row, g["idle"] if col is VIO else " ", fg=col)
+            cv.fit(ix + (2 if col is VIO else 0), row, line, fg=col)
+            row += 1
+    cv.pop()
+
+
+def d_alarms(cv, x, y, w, h, g, art=CALM_ART, alarms=None):
+    """The problems card. An empty list holds its space and marks it, below."""
+    items = list(ALARMS_NOW if alarms is None else alarms)
+    # The accent and the title mark are the card's address: a widget that changes
+    # colour with its own content is a widget you have to look for instead of one
+    # you can glance at. Only the *inside* speaks -- and A/B said the inside stays
+    # green when all is clear, because a red calm mark reads as an alarm drawn faintly.
+    ix, iy, iw, ih = card(cv, x, y, w, h, g,
+                          title=f"{g['warn']} ALARMS  {len(items) if items else 'none'}",
+                          accent=RED, alarm=DANGER if items else None)
+    last = y + h - 2
+    # card() pushed an inner bound; this widget opened it, so this widget closes it --
+    # in a finally, because the calm path and the list path used to each think the other
+    # was responsible, and a leaked bound clips every card drawn after it.
+    try:
+        if not items:
+            return calm_mark(cv, ix, iy, iw, last, art, g)
+        return alarms_list(cv, ix, iy, iw, last, g, items)
+    finally:
+        cv.pop()
+
+
+def calm_mark(cv, ix, iy, iw, last, art, g):
+    """Nothing is wrong, and that is worth more than an empty box.
+
+    The card stays in place whether or not it has alarms, so an arriving alarm never
+    shifts the board sideways; the mark is centred in the space the list would have
+    used, with how long things have been quiet under it.
+    """
+    rows = calm_frame(art, g)
+    spec = CALM[art]
+    cap = longest(max(8, iw), spec["caption"], "all clear")
+    foot = longest(max(8, iw), f"quiet for {CALM_QUIET}   next sweep in 6m",
+                   f"quiet for {CALM_QUIET}", "no alarms")
+    need = len(rows) + 1 + bool(cap) + bool(foot)
+    if last - iy + 1 < need or iw < max(run_width(r) for r in rows) + 2:
+        cv.fit(ix, iy, longest(iw, "no alarms this session", "no alarms", "clear"),
+               fg=FAINT)
+        return dict(rows=0, calm="line")
+    top = iy + (last - iy + 1 - need) // 2
+    for k, r in enumerate(rows):
+        cv.text(ix + (iw - run_width(r)) // 2, top + k, r, fg=mix(CALM_INK, TXT, .42))
+    yy = top + len(rows)
+    if cap:
+        cv.text(ix + (iw - run_width(cap)) // 2, yy, cap, fg=FAINT)
+        yy += 1
+    if foot:
+        cv.text(ix + (iw - run_width(foot)) // 2, yy, foot, fg=mix(GRN, FAINT, .5))
+    return dict(rows=0, calm=art)
+
+
+def alarms_list(cv, ix, iy, iw, last, g, items):
+    bar_w = 8        # four stacked tracks of twelve become one block; eight still
+                     # ranks the ages and leaves the wording room to breathe
+    avail = max(0, last - iy + 1)
+    label_w = max(run_width(a) for a, _b, _age in items)
+    age_w = max(run_width(f"{a}s") for _n, _o, a in items)
+    detail_min = min(run_width(o[-1]) for _n, o, _a in items)
+    # What an alarm row must say, in order: which condition, the numbers behind it,
+    # how long it has been true. The bar is a second rendering of the age, so it is
+    # the first thing a narrow card gives up -- dropping the evidence instead left
+    # four rows that named a problem and proved none of them.
+    show_bar = iw >= 2 + label_w + 2 + detail_min + 2 + age_w + 1 + bar_w
+    droom = iw - 2 - label_w - 2 - age_w - 1 - (bar_w if show_bar else 0)
+    # budget rows in rank order: list every alarm, keep a line for "+n more" if they
+    # cannot all fit, keep a note line, then hand any rows still spare to the alarms
+    # in turn, so no alarm gets a third row before another has a second.
+    if avail >= len(items) + 1:
+        rows = [1] * len(items)
+    else:
+        rows = [1] * max(1, avail - 1)
+    shown = len(rows)
+    # uniform height only when every alarm can afford it; a list where row 1 is two
+    # lines and row 4 is one reads as a layout accident
+    spare = avail - sum(rows) - 1
+    if spare >= len(rows) and rows[0] < 3:
+        step = min(len(rows), spare // max(1, len(rows)), 3 - rows[0])
+        for k in range(len(rows)):
+            rows[k] += step
+        spare -= step * len(rows)
+    per = 1
+
+    yy = iy
+    for k, (a, bopts, age) in enumerate(items[:shown]):
+        per = rows[k]
+        cv.put(ix, yy, g["alert"], fg=ORG)
+        # the label stops where the age starts: at 21 columns the name of the
+        # condition is exactly as wide as the card, and writing the age over its
+        # tail is how "provider backoff" became "provider bac33s"
+        cv.fit(ix + 2, yy, a, fg=TXT, right=ix + iw - age_w - (1 if show_bar else 2))
+        if show_bar:
+            # age is a magnitude per row, not a gauge with spare capacity to show
+            meter(cv, ix + iw - bar_w - age_w - 1, yy, bar_w, "", age, 60,
+                  track_end=ix + iw - age_w - 1, text="", bare=True)
+            cv.right(ix + iw, yy, f"{age}s", fg=stale(mix(TXT, S1, .22), age / 120))
+        else:
+            cv.right(ix + iw, yy, f"{age}s", fg=stale(mix(TXT, S1, .22), age / 120))
+        if per == 1:
+            if droom >= 4:
+                cv.fit(ix + 2 + label_w + 2, yy, longest(droom, *bopts), fg=DIM)
+        else:
+            for extra in range(1, per):
+                if yy + extra > last:
+                    break
+                if extra == 1:
+                    cv.raw(ix + 2, yy + extra, "\u2590", mix(FAINT, S1, .35))
+                    cv.fit(ix + 4, yy + extra, longest(iw - 4, *bopts), fg=DIM)
+                else:
+                    meter(cv, ix + 4, yy + extra, max(4, iw - 8),
+                          "" if iw < 26 else "active", age, 120, text=f"{age}s")
+        yy += per
+    if shown < len(items):
+        extra_n = len(items) - shown
+        cv.fit(ix, min(yy, last), longest(iw,
+               f"+{extra_n} more alarm{'s' if extra_n > 1 else ''}   [a] all",
+               f"+{extra_n} more   [a] all", f"+{extra_n} more"), fg=mix(RED, TXT, .25))
+        yy += 1
+    else:
+        for line in ([["newest 8s ago", "8s ago"], ["oldest 51s", "51s"],
+                      ["none acknowledged", "none ack"]],
+                     [["[a] detail"], ["[m] mute for 30m"]],
+                     [["alarms persist until the condition clears"]]):
+            if yy > last:
+                break
+            cells(cv, ix, yy, iw, [c if isinstance(c, list) else [c] for c in line],
+                  fgs=[FAINT] * len(line))
+            yy += 1
+    return dict(rows=shown)
+
+
+def d_stack(cv, x, y, w, h, g):
+    ix, iy, iw, ih = card(cv, x, y, w, h, g, title=f"{g['stack']} STACK", accent=GRN)
+    names = ["kimi-agent", "model-proxy", "searxng", "search-adapter",
+             "searxng-init", "state-init"]
+    percol = 2 if iw >= 40 else 1
+    if (y + h - 2) - iy + 1 < -(-len(names) // percol):
+        # too short for the list: the rollup is the fact that matters
+        status_mark(cv, ix, iy, longest(iw - 2, "all services healthy", "all healthy"),
+                    True, g)
+        if iy + 1 <= y + h - 2:
+            cv.fit(ix, iy + 1, longest(iw, "6 checked   0 failing", "6 healthy"), fg=DIM)
+        if iy + 2 <= y + h - 2:
+            cv.fit(ix, iy + 2, longest(iw, "full tool pass 41m ago", "full 41m ago"),
+                   fg=FAINT)
+        cv.pop()
+        return
+    for i, n in enumerate(names):
+        col, row = i % percol, i // percol
+        if iy + row > y + h - 2:
+            break
+        half = iw // percol
+        status_mark(cv, ix + col * half, iy + row, n[:max(0, half - 4)], True, g,
+                        stale_t=.12 if n == "state-init" else 0.0)
+    used = iy + -(-len(names) // percol)
+    if used <= y + h - 3 and iw >= 26:
+        # one source of truth: the strip length and the caption are the same number
+        hist = [1] * 22 + [0] + [1] * 18 + [1] * 6
+        n = max(0, min(len(hist), iw - 5))
+        shown_hist = hist[len(hist) - n:] if n else []
+        bad = sum(1 for v in shown_hist if not v)
+        for k in range(n):
+            cv.raw(ix + 4 + k, used, " ", None,
+                   mix(GRN, S1, .25) if shown_hist[k] else mix(RED, S1, .1))
+        cv.right(ix + iw, used, "", fg=FAINT)
+        cv.fit(ix, used + 1, longest(iw,
+               f"{len(shown_hist)} checks   {bad} degraded   every 60s",
+               f"{len(shown_hist)} checks   {bad} degraded",
+               f"{len(shown_hist)} checks"), fg=FAINT)
+        used += 2
+    if used <= y + h - 2:
+        cv.fit(ix, y + h - 2, longest(iw, "full tool pass 41m ago   quick 2h 13m ago",
+                                      "full pass 41m ago", "full 41m"), fg=FAINT)
+    cv.pop()
+
+
+def d_module(cv, x, y, w, h, g):
+    ix, iy, iw, ih = card(cv, x, y, w, h, g, title=f"{g['mod']} MODULES", accent=CYA)
+    status_mark(cv, ix, iy, longest(iw - 2, "ComfyUI   v0.21.4", "ComfyUI v0.21.4",
+                                    "ComfyUI", "Comfy"), True, g)
+    if iy + 1 <= y + h - 2:
+        cv.put(ix, iy + 1, g["refresh"], fg=FAINT)
+        cv.fit(ix + 2, iy + 1, longest(iw - 2, "[c] restart — hard, ends running jobs",
+                                       "[c] restart (hard)", "[c] restart", "[c]"),
+               fg=FAINT)
+    if iy + 2 <= y + h - 2:
+        cells(cv, ix, iy + 2, iw, [["queue 3", "3 queued"], ["2 active", "2"],
+                                   ["0 failures", "0"]], fgs=[DIM] * 3)
+    for k, line in enumerate((
+            ([["backend MPS", "MPS"], ["bsd-sandbox on", "sandbox on"]],),
+            ([["images 2 built", "2 built"], ["custom nodes 41", "nodes 41"],
+              ["lock verified", "verified"]],),
+            ([["since launch 412 images", "412 images"], ["38 min generating", "38 min"]],),
+    )):
+        if iy + 3 + k <= y + h - 2:
+            cols = line[0]
+            cells(cv, ix, iy + 3 + k, iw, cols, fgs=[FAINT] * len(cols))
+    cv.pop()
+
+
+DRAW = dict(capacity=d_capacity, throughput=d_throughput, requests=d_requests,
+            lanes=d_lanes, alarms=d_alarms, stack=d_stack, module=d_module)
+
+
+# --------------------------------------------------------------------- board --
+
+TOKEN_TEXT = "http://127.0.0.1:5494/#token=<redacted-in-mockup>"
+
+
+def too_small_notice(cv, W, H, m):
+    """One line, centred: the window cannot hold a widget, so say what it needs."""
+    room = H - m["header"] - m["banner"] - m["footer"] - m["ticker"]
+    msg = f"terminal too small: {W} by {H}, a card needs {max(USABLE_BAND, room + 1)}"
+    short = longest(max(6, W - 2), msg, f"too small: {W}x{H}", "too small")
+    cv.text(max(1, (W - run_width(short)) // 2), max(0, H // 2), short, fg=AMB)
+
+
+def draw_board(W, H, g, reg=None, draining=False, quiet=False):
+    cv = Canvas(W, H)
+    rects, dropped, m = plan(W, H, draining)
+    if m["too_small"]:
+        too_small_notice(cv, W, H, m)
+        return cv
+    # the effect, not the tool: caffeinate/inhibit/execution-state are three names
+    # for one switch, and the operator only cares whether the host is held awake
+    tail = (f"{g['power']} awake on   {g['bell']} notify unfocused   "
+            f"{g['tag']} truecolor   {g['pass']} 6/6")
+    meta = (f"{g['clock']} up 2h 14m   {g['server']} Darwin/x86_64"
+            if W > 96 else f"{g['clock']} up 2h 14m")
+    cv.push(0, 0, W, 1)
+    brand = f" {g['bolt']}  Kimi Harness"
+    cv.text(1, 0, brand, fg=mix(VIO, TXT, .2))
+    right = longest(W - run_width(brand) - 6, tail, f"{g['pass']} 6/6", "6/6")
+    cv.right(W - 1, 0, right, fg=mix(TXT, S1, .28))
+    room = W - 5 - run_width(brand) - run_width(right)
+    if room > 10:
+        cv.fit(2 + run_width(brand), 0, longest(room, meta), fg=DIM)
+    cv.pop()
+    if m["banner"]:
+        cv.push(0, 1, W, 1)
+        cv.rect(0, 1, W, 1, bg=DANGER)
+        msg = "Stopping harness when all requests are finished, press x to cancel"
+        if run_width(msg) + 4 <= W - 2:
+            centre = max(1, (W - run_width(msg)) // 2)
+            cv.text(centre, 1, msg, fg=WHITE)
+        else:
+            half = max(6, (W - 2) // 2)
+            cv.fit(max(1, (W - half) // 2), 1, longest(half, msg), fg=WHITE)
+        cv.pop()
+    for name, x, y, w, h in rects:
+        if name == "alarms" and quiet:
+            d_alarms(cv, x, y, w, h, g, alarms=[])   # the board with nothing wrong
+        else:
+            DRAW[name](cv, x, y, w, h, g)
+    if m["ticker"]:
+        ty = H - m["footer"] - m["ticker"]
+        cv.push(0, ty, W, 1)
+        cv.rect(0, ty, W, 1, bg=mix(S2, VOID, .45))
+        # the fold note leads the line, because the line is truncated from the right
+        lead = f"{g['fail']} {len(dropped)} below the fold" if dropped else ""
+        # the fold note is a column of its own, not a prefix: a prefix pushes the
+        # first log line sideways whenever a card drops off the board
+        logs = [
+            [f"22:14:07 {g['dot']} request_complete long 3.2s 3,412 tok",
+             "22:14:07 request_complete long 3.2s", "22:14:07 request_complete"],
+            [f"22:14:04 {g['spin']} rate_wait subagent 0.4s",
+             "22:14:04 rate_wait subagent", "22:14:04 rate_wait"],
+            ["22:13:58 images_evicted 2 (1.1 MB)", "22:13:58 images_evicted 2",
+             "22:13:58 images_evicted"]]
+        # as many log lines as the row can honestly carry, and the fold note is one of
+        # them -- it outranks the oldest entry, so it takes a column before a log does
+        head = [[lead]] if lead else []
+        for k in (3, 2, 1, 0):
+            cols = head + logs[:k]
+            if cells_fit(W - 2, cols):
+                break
+        cells(cv, 1, ty, W - 2, cols, aligns=["l"] * len(cols),
+              fgs=([mix(AMB, TXT, .3)] if lead else []) + [mix(TXT, S1, .30)] * len(logs[:k]))
+        cv.pop()
+    fy = H - m["footer"]
+    two = m["footer"] > 1
+    cv.push(0, fy, W, m["footer"])
+    # The token is required content, so chrome reserves room for it and the key
+    # legend shrinks to fit — never the other way round. With a second footer row
+    # the token moves there and the legend gets the whole first row, which is what
+    # buys the fully named legend at 160 columns instead of an abbreviated one.
+    tok = f"{g['key']} {TOKEN_TEXT}"
+    keep_tok = run_width(tok) + 4 <= W - 2
+    tok_room = 0 if (two and keep_tok) else (run_width(tok) + 2 if keep_tok else 0)
+    keys_room = W - 4 - tok_room
+    # The legend degrades by *item count*, never by truncation: a key cut in half is
+    # worse than a key moved behind [?]. A tier is usable only when its widest binding
+    # still fits its own equal column. The fold note is deliberately absent here -- it
+    # has a column in the ticker, and a second copy would cost the legend the very keys
+    # it exists to advertise.
+    cands = [tier for tier in KEYS
+             if all(run_width(item) <= width for item, width in
+                    zip(tier, even_widths(keys_room, len(tier)), strict=True))]
+    cands = cands or [KEYS[-1]]
+    items = list(cands[0])
+    cells(cv, 1, fy, keys_room, [[i] for i in items], fgs=[DIM] * len(items))
+    if keep_tok and not two:
+        cv.right(W - 1, fy, tok, fg=mix(TXT, S1, .05))
+    if two:
+        note_room = W - 4 - (run_width(tok) + 2 if keep_tok else 0)
+        cv.fit(1, fy + 1, longest(note_room,
+               f"{g['bell']} notifications: unfocused only   "
+               f"alarms persist until resolved",
+               f"{g['bell']} notifications: unfocused only", "notifications: unfocused"),
+               fg=FAINT)
+        if keep_tok:
+            cv.right(W - 1, fy + 1, tok, fg=mix(TXT, S1, .05))
+    cv.pop()
+    return cv
+
+
+# ----------------------------------------------------------- technique plates --

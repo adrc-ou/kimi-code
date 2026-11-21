@@ -1,0 +1,280 @@
+"""The approved mockup, enforced against the shipped board.
+
+Every assertion here is a property the design was checked on while it was being drawn:
+that a glyph never crosses a card border, that a chart actually paints an axis, that the
+two glyph tiers occupy identical cells, that no card is left half empty, that the
+terminal encoding round-trips, and that every size from the support floor to an extreme
+still produces a board. They run over the same seven shapes the mockup was approved at,
+plus a sweep of the whole size range.
+"""
+
+import itertools
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "dashboard") not in sys.path:
+    sys.path.insert(0, str(ROOT / "dashboard"))
+
+import ansi  # noqa: E402
+import board  # noqa: E402
+import canvas  # noqa: E402
+import spec  # noqa: E402
+
+# The full ladder redraws several thousand boards; the suite samples it and `app.py
+# --check` runs the whole thing, so the deep sweep is still one command away.
+FAST = (5, 19)
+
+
+def failures():
+    return spec.check(ladder=FAST)
+
+
+class BoardConformance(unittest.TestCase):
+    """One assertion per conformance check, named so a failure says what broke."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.results = failures()
+
+    def test_every_check_passes(self):
+        bad = {name: items for name, items in self.results.items() if items}
+        self.assertEqual(bad, {}, f"{sum(len(v) for v in bad.values())} problems")
+
+
+class Shapes(unittest.TestCase):
+    def test_approved_shapes_are_drawn(self):
+        self.assertEqual(len(spec.SHAPES), 7)
+        for label, _note, W, H, _dr in spec.SHAPES:
+            with self.subTest(shape=label):
+                self.assertGreaterEqual(W, 80, "below the support floor")
+                self.assertGreaterEqual(H, 24, "below the support floor")
+
+    def test_no_widget_disappears_without_saying_so(self):
+        """A card sent below the fold must be counted, never silently omitted."""
+        for label, _note, W, H, dr in spec.SHAPES:
+            for tier, g in (("nerd", canvas.NF_G), ("plain", canvas.PLAIN_G)):
+                rects, dropped, m = board.plan(W, H, dr)
+                placed = {name for name, *_ in rects}
+                with self.subTest(shape=label, tier=tier):
+                    self.assertEqual(placed & set(dropped), set())
+                    self.assertEqual(len(placed) + len(dropped), len(board.CARDS))
+                    if dropped:
+                        cv = board.draw_board(W, H, g, draining=dr)
+                        text = cv.plain()
+                        self.assertIn("below the fold", text)
+
+
+class TerminalEncoding(unittest.TestCase):
+    def test_frame_survives_the_round_trip(self):
+        for label, _note, W, H, dr in spec.SHAPES:
+            for tier, g in (("nerd", canvas.NF_G), ("plain", canvas.PLAIN_G)):
+                cv = board.draw_board(W, H, g, draining=dr)
+                with self.subTest(shape=label, tier=tier):
+                    got = ansi.vm(ansi.paint(cv), W, H, base=cv.base)
+                    self.assertEqual(
+                        [[(c[0], c[1] or cv.base, c[2] or cv.base) for c in row]
+                         for row in got],
+                        [[(c[0], c[1] or cv.base, c[2] or cv.base) for c in row]
+                         for row in cv.g])
+
+    def test_truecolour_is_written_in_full(self):
+        """A partial SGR would inherit the previous cell's surface across a jump."""
+        cv = board.draw_board(160, 48, canvas.NF_G)
+        stream = ansi.paint(cv)
+        self.assertNotIn("\x1b[39m", stream)          # default foreground
+        self.assertNotIn("\x1b[49m", stream)          # default background
+        for chunk in stream.split("\x1b[")[1:]:
+            if chunk.startswith("[0;"):
+                self.assertTrue(";38;2;" in chunk or chunk.startswith("[0m"), chunk[:40])
+
+    def test_a_resize_repaints_from_scratch(self):
+        small = board.draw_board(104, 30, canvas.NF_G)
+        big = board.draw_board(160, 48, canvas.NF_G)
+        # The diff path is only valid at one size; a different frame must take the full
+        # path, which is what `paint` does when the sizes disagree.
+        stream = ansi.paint(big, small)
+        self.assertIn(ansi.FRAME_BEGIN, stream)
+        self.assertEqual(ansi.vm(stream, 160, 48, base=big.base)[0][0][0], " ")
+
+
+class GlyphTiers(unittest.TestCase):
+    def test_both_tiers_offer_the_same_roles(self):
+        self.assertEqual(set(canvas.NF_G), set(canvas.PLAIN_G))
+
+    def test_only_the_nerd_tier_needs_a_patched_font(self):
+        for role, ch in canvas.PLAIN_G.items():
+            with self.subTest(role=role):
+                code = ord(ch)
+                self.assertFalse(0xE000 <= code <= 0xF8FF,
+                                 f"fallback role {role} uses private-use {ch!r}")
+                self.assertFalse(0xF0000 <= code <= 0xFFFFD,
+                                 f"fallback role {role} is plane-15 private use")
+
+    def test_no_fallback_glyph_is_double_width(self):
+        for ch in set(canvas.PLAIN_G.values()):
+            self.assertEqual(canvas.run_width(ch), 1, f"{ch!r} is not one cell")
+            self.assertFalse(canvas.is_wide(ch), f"{ch!r} is wide per the UCD table")
+
+    def test_the_fallback_tier_stays_in_blocks_generic_monospace_covers(self):
+        """Not a taste preference: this is the only reason the tier works at all.
+
+        Every fallback glyph comes from a block that ships in Menlo, DejaVu Sans Mono
+        and Consolas, so a user with no patched font sees a glyph rather than a box.
+        A new role has to earn its way onto this list, which is the point of naming
+        the blocks instead of trusting that whatever looks nice also renders.
+        """
+        allowed = ((0x20, 0x7E), (0x2190, 0x21BB), (0x2200, 0x22FF), (0x2300, 0x23FF),
+                   (0x2500, 0x257F), (0x2580, 0x259F), (0x25A0, 0x25FF))
+        for role, ch in canvas.PLAIN_G.items():
+            with self.subTest(role=role, ch=ch):
+                self.assertTrue(any(a <= ord(ch) <= b for a, b in allowed),
+                                f"{role} uses U+{ord(ch):04X}, outside the covered blocks")
+
+    def test_wide_is_decided_by_the_table_and_not_the_host(self):
+        """The bug this pins: a glyph that is narrow here and wide on a newer Python.
+
+        U+2630 shipped as a fallback role and crashed the operator's terminal because
+        Unicode 14 called it neutral and Unicode 18 calls it wide, and the check was
+        asking the host. The table answers, whatever the host believes.
+        """
+        troublemaker = chr(0x2630)          # wide since Unicode 15; neutral before that
+        self.assertTrue(canvas.is_wide(troublemaker))
+        self.assertEqual(canvas.run_width(troublemaker), 2)
+        # Prove the table decided, not the host: a machine on an older UCD would see no
+        # disagreement here at all, so make every host look like the old one and check
+        # the answer still says two cells.
+        real = canvas.unicodedata.east_asian_width
+        try:
+            canvas.unicodedata.east_asian_width = lambda _ch: "N"
+            self.assertEqual(canvas.run_width(troublemaker), 2,
+                             "width came from the host's tables, not the vendored one")
+        finally:
+            canvas.unicodedata.east_asian_width = real
+
+    def test_the_vendored_table_is_well_formed(self):
+        table = canvas.WIDE_BMP
+        self.assertGreater(len(table), 20, "the table looks truncated")
+        self.assertTrue(all(a <= b for a, b in table))
+        self.assertTrue(all(b <= 0xFFFF for _a, b in table), "BMP only")
+        starts = [a for a, _b in table]
+        self.assertEqual(starts, sorted(starts), "ranges must be in ascending order")
+        for (a, b), (c, _d) in itertools.pairwise(table):
+            self.assertGreater(c, b, f"ranges {a:#x}-{b:#x} and {c:#x} overlap")
+        # spot-check three known-wide regions so a bad regeneration is caught here
+        for cp in (0x3000, 0xFF01, 0x4E00):
+            self.assertTrue(canvas.is_wide(chr(cp)), f"U+{cp:04X} should be wide")
+        for cp in (0x24, 0x2192, 0x2588, 0x25A0):
+            self.assertFalse(canvas.is_wide(chr(cp)), f"U+{cp:04X} should not be wide")
+
+
+class SizeFloor(unittest.TestCase):
+    """Where the board stops being drawable, and what it does instead.
+
+    The spec's comfortable floor is 80x24, but a resized window must degrade by
+    dropping content, never by crashing or drawing a border with nothing inside. The
+    real boundary is one card high: below that there is no layout left to draw, so the
+    program says what it needs instead of pretending.
+    """
+
+    def cards_at(self, W, H):
+        return [name for name, *_ in board.plan(W, H)[0]]
+
+    def test_one_card_is_still_honest_at_the_smallest_drawable_size(self):
+        self.assertEqual(self.cards_at(24, 6), ["capacity"])
+        self.assertEqual(self.cards_at(24, 5), [])
+
+    def test_a_window_that_cannot_hold_a_card_says_so(self):
+        cv = board.draw_board(24, 5, canvas.NF_G)
+        self.assertIn("too small", cv.plain())
+
+    def test_the_smallest_supported_window_still_shows_the_token(self):
+        for tier, g in (("nerd", canvas.NF_G), ("plain", canvas.PLAIN_G)):
+            cv = board.draw_board(80, 24, g)
+            with self.subTest(tier=tier):
+                self.assertIn(board.TOKEN_TEXT, cv.plain())
+
+
+class CardFrames(unittest.TestCase):
+    """The frame of a card is drawn before that card pushes its bound.
+
+    A widget that forgets to pop does not crash: every card drawn after it silently
+    loses its border, because the leaked rectangle clips the ornaments while the text,
+    drawn inside the widget's own bound, still appears. `--quiet` did exactly that to
+    STACK and MODULES, and it is invisible unless something looks for the frame.
+    """
+
+    def test_each_widget_leaves_no_bound_behind(self):
+        for name, fn in sorted(board.DRAW.items()):
+            for quiet in (False, True):
+                cv = canvas.Canvas(60, 20)
+                kwargs = {"alarms": []} if (name == "alarms" and quiet) else {}
+                fn(cv, 2, 2, 56, 16, canvas.NF_G, **kwargs)
+                with self.subTest(widget=name, calm=quiet):
+                    self.assertEqual(len(cv.bounds), 1,
+                                     f"{name} left {len(cv.bounds) - 1} bounds unpopped")
+
+    def test_every_card_is_framed_in_both_alarm_states(self):
+        for W, H in ((160, 48), (232, 58), (80, 24), (104, 30)):
+            for quiet in (False, True):
+                rects, _dropped, _m = board.plan(W, H)
+                cv = board.draw_board(W, H, canvas.NF_G, quiet=quiet)
+                with self.subTest(size=f"{W}x{H}", calm=quiet):
+                    for name, x, y, w, _h in rects:
+                        self.assertNotEqual(cv.g[y][x][0], " ",
+                                            f"{name} lost its corner")
+                        self.assertEqual(cv.g[y + 1][x + w - 1][0], "\u2502",
+                                         f"{name} lost its right border")
+
+    def test_clearing_alarms_does_not_move_the_board(self):
+        for W, H in ((160, 48), (232, 58)):
+            loud = board.draw_board(W, H, canvas.NF_G, quiet=False)
+            calm = board.draw_board(W, H, canvas.NF_G, quiet=True)
+            for name, x, y, _w, _h in board.plan(W, H)[0]:
+                with self.subTest(size=f"{W}x{H}", card=name):
+                    self.assertEqual(loud.g[y][x][0] != " ", calm.g[y][x][0] != " ")
+
+
+class SelfTest(unittest.TestCase):
+    """The conformance runner is itself code, and it must be able to report a failure."""
+
+    def test_the_frame_check_catches_a_leaked_bound(self):
+        # Sabotage exactly the way the bug happened -- a card that forgets to pop on one
+        # path -- and require the checker to see it. A conformance check that has never
+        # been observed failing is not evidence that it can fail.
+        real = board.d_alarms
+        def leaky(cv, x, y, w, h, g, **kw):
+            out = real(cv, x, y, w, h, g, **kw)
+            cv.raw(x, y, g["c_tl"], canvas.RED, canvas.VOID)      # re-open a bound by hand
+            cv.push(x + 2, y + 2, w - 4, h - 4)
+            return out
+        board.d_alarms = leaky
+        board.DRAW["alarms"] = leaky
+        try:
+            self.assertTrue(spec.frame_check(), "a leaked bound went unnoticed")
+        finally:
+            board.d_alarms = real
+            board.DRAW["alarms"] = real
+
+    def test_the_checker_reports_a_broken_board(self):
+        # Draw a card whose border is deliberately crossed, then confirm the audit that
+        # is supposed to catch exactly that does. Without this, a checker that always
+        # returns "ok" would pass every test above.
+        cv = canvas.Canvas(30, 10)
+        canvas.card(cv, 1, 1, 28, 8, canvas.NF_G, title="X", accent=canvas.ACC)
+        self.assertEqual(cv.overflow, [])
+        cv.raw(29, 9, "Z", canvas.TXT, canvas.RED)          # outside the card
+        self.assertTrue(cv.overflow, "a draw past the border went unnoticed")
+
+    def test_parity_catches_a_corner_painted_in_the_wrong_colour(self):
+        good = board.draw_board(128, 38, canvas.NF_G)
+        bad = board.draw_board(128, 38, canvas.NF_G)
+        x, y = [r for r in board.plan(128, 38)[0] if r[0] == "capacity"][0][1:3]
+        bad.g[y][x] = (" ", "#123456", "#654321")
+        diffs = spec.parity([("c", None, good)], [("c", None, bad)])
+        self.assertTrue(diffs, "a colour change at a corner went unnoticed")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
