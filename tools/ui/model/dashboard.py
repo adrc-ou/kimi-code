@@ -1,0 +1,256 @@
+"""The board's facts, and the derivations a painter is allowed to ask for.
+
+One rule does the work here: a painter receives this, and nothing ambient. Steps 1 through 4 removed
+the fixtures from the painters' reach; this is what replaces them. `board.props_from_fixtures()` is
+the shape this grew out of and will be reduced to a function that builds one of these from mock
+data.
+
+Fields are values, not strings. `reserved` is an int, and `percentage` is computed from it, so the
+figure, its share of the pool and the colour that expresses its pressure are three readings of one
+number rather than three numbers that can disagree (M2, M7).
+
+Correlation is a first-class field. A request belongs to `Key(session, turn, sequence)`, which is
+what
+makes conversation-scoped eviction statistics and "which lane is this waiting behind" answerable at
+all. The operator's ruling was that the key must exist but must not be prominent, so the model
+carries
+it and the view renders a short label derived from it -- a label is a presentation of the key, not a
+substitute for it.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+
+@dataclasses.dataclass(frozen=True)
+class CorrelationKey:
+    """Which session, which turn of it, which request within that turn."""
+
+    session: str
+    turn: int
+    sequence: int = 0
+
+    def label(self) -> str:
+        """The short form the view shows. Six characters, enough to disambiguate, never the key."""
+        return self.session[-4:]
+
+
+@dataclasses.dataclass(frozen=True)
+class LaneFacts:
+    name: str
+    alias: str
+    model: str
+    context: int
+    max_input: int
+    output_clamp: int
+    reservation: int
+    active: int = 0
+    queued: int = 0
+    limit: int = 16
+    exclusive: bool = False
+
+    @property
+    def worst_case(self) -> int:
+        return self.max_input + self.output_clamp
+
+    @property
+    def busy(self) -> bool:
+        return (self.active + self.queued) > 0
+
+
+@dataclasses.dataclass(frozen=True)
+class PoolFacts:
+    """The shared in-flight allowance every lane reserves against.
+
+    `budget` is a policy figure the proxy enforces, not a number the board may infer: the difference
+    between "the pool is 92% full" as an accounting figure and as an estimate is what alarm rules
+    turn
+    on, so the model carries which one it is (M26).
+    """
+
+    budget: int
+    reserved: int
+    concurrent_limit: int = 16
+    estimated: bool = False
+
+    @property
+    def percentage(self) -> float:
+        return (self.reserved / self.budget * 100.0) if self.budget else 0.0
+
+    @property
+    def headroom(self) -> int:
+        return max(0, self.budget - self.reserved)
+
+
+@dataclasses.dataclass(frozen=True)
+class InFlight:
+    key: CorrelationKey
+    lane: str
+    state: str                      # waiting | admitted | streaming | retrying
+    started: float
+    bytes_in: int = 0
+    tokens_est: int = 0
+    tokens_out: int = 0
+    first_token: float | None = None
+    retries: int = 0
+    rate_wait: float = 0.0
+    permit_wait: float = 0.0
+    prompt_digest: str = ""
+
+    def age(self, now: float) -> float:
+        return max(0.0, now - self.started)
+
+
+@dataclasses.dataclass(frozen=True)
+class EvictionFacts:
+    """Image-trimming counters, scoped to a conversation rather than to the process.
+
+    Scoped deliberately: an operator asking "what did context reduction cost this session" means the
+    session they are looking at, and process-lifetime totals mix conversations that happen to
+    share a
+    container (M9's note on correlation).
+    """
+
+    seen: int = 0
+    pending: int = 0
+    evicted: int = 0
+    forced_rereads: int = 0
+    bytes_freed: int = 0
+    enabled: bool = True
+
+    @property
+    def active(self) -> bool:
+        return self.enabled and self.seen > 0
+
+
+@dataclasses.dataclass(frozen=True)
+class ServiceFacts:
+    name: str
+    state: str                      # ok | degraded | failed | unknown
+    since: float = 0.0
+    detail: str = ""
+
+    @property
+    def unhealthy(self) -> bool:
+        return self.state not in {"ok", "unknown"}
+
+
+@dataclasses.dataclass(frozen=True)
+class Alarm:
+    """Something true that needs the operator, and does not stop being true when looked at."""
+
+    alarm_id: str
+    severity: str                   # info | warn | alarm
+    text: str
+    first_seen: float
+    count: int = 1
+    acknowledged: bool = False
+
+    @property
+    def outstanding(self) -> bool:
+        return self.severity == "alarm" and not self.acknowledged
+
+
+@dataclasses.dataclass(frozen=True)
+class Event:
+    """A timestamped line. Deliberately not an `Alarm`: no one owes it an acknowledgement (M21)."""
+
+    at: float
+    kind: str
+    text: str
+    severity: str = "info"
+
+
+@dataclasses.dataclass(frozen=True)
+class SessionFacts:
+    """What this launch is: not metrics, but the things the operator reads off the board once."""
+
+    token: str
+    instance_id: str
+    workspace: str
+    agent_lane: str
+    keepawake: bool = True
+    drain: bool = False
+    platform: str = ""
+    host_memory: str = ""
+    host_disk: str = ""
+
+
+@dataclasses.dataclass(frozen=True)
+class DashboardModel:
+    """Everything the board can show, in one immutable value.
+
+    Frozen with tuple members rather than lists so that a model can be a cache key. That is not
+    incidental: step 4b's retained surfaces are only sound because "same props" means "same pixels",
+    and it cannot mean that if the props are mutable (M1).
+    """
+
+    pool: PoolFacts
+    lanes: Mapping[str, LaneFacts]
+    requests: tuple[InFlight, ...] = ()
+    waiting: tuple[CorrelationKey, ...] = ()
+    images: EvictionFacts = dataclasses.field(default_factory=EvictionFacts)
+    services: tuple[ServiceFacts, ...] = ()
+    alarms: tuple[Alarm, ...] = ()
+    events: tuple[Event, ...] = ()
+    modules: Mapping[str, Mapping[str, Any]] = dataclasses.field(default_factory=dict)
+    session: SessionFacts | None = None
+    totals: Mapping[str, int] = dataclasses.field(default_factory=dict)
+    latency: Mapping[str, float] = dataclasses.field(default_factory=dict)
+
+    # -- derivations the view is allowed to ask for ------------------------------------
+    @property
+    def active_count(self) -> int:
+        return len(self.requests)
+
+    @property
+    def idle(self) -> bool:
+        return not self.requests and not self.waiting
+
+    @property
+    def healthy_services(self) -> int:
+        return sum(1 for s in self.services if not s.unhealthy)
+
+    @property
+    def failing_services(self) -> int:
+        return sum(1 for s in self.services if s.unhealthy)
+
+    @property
+    def outstanding_alarms(self) -> tuple[Alarm, ...]:
+        return tuple(a for a in self.alarms if a.outstanding)
+
+    def lane(self, name: str) -> LaneFacts | None:
+        return self.lanes.get(name)
+
+    def by_conversation(self) -> Mapping[CorrelationKey, tuple[InFlight, ...]]:
+        """Requests grouped so the board can say what one conversation is costing.
+
+        Grouped by the whole key's session rather than by turn: the operator's question is "this
+        conversation", and the turn is how a request is found inside it.
+        """
+        grouped: dict[str, list[InFlight]] = {}
+        for req in self.requests:
+            grouped.setdefault(req.key.session, []).append(req)
+        return {next(iter(items)).key: tuple(items) for items in grouped.values()}
+
+    def merged(self, **changes: Any) -> DashboardModel:
+        """A copy with fields replaced. The only sanctioned way a message mutates the model."""
+        return dataclasses.replace(self, **changes)
+
+
+def empty() -> DashboardModel:
+    """A model the board can paint before a single source has answered.
+
+    Required rather than convenient: the dashboard opens the moment setup finishes and must show an
+    honest idle state rather than crash on missing data -- and "waiting for the first poll" is a
+    different claim from "idle", which is why `services` is empty rather than optimistically
+    healthy.
+    """
+    return DashboardModel(pool=PoolFacts(budget=0, reserved=0), lanes={}, )
+
+
+def is_sequence(value: Any) -> bool:
+    return isinstance(value, Sequence) and not isinstance(value, (str, bytes))
