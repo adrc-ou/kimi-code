@@ -156,11 +156,18 @@ harness_instance() {
 # The second ledger is not secret-shaped and is swept for the same reason anyway: it is session
 # material that the exit path deletes, so anything still present is a launch that was killed before
 # it ran. Holding both lists here, and sweeping both from one function, is what makes the claim in
-# `start.sh`'s cleanup comment true. Four names stay out of it on purpose and must not be added by
+# `start.sh`'s cleanup comment true. Five names stay out of it on purpose and must not be added by
 # analogy with a neighbour: `prompt-context.json` is the panel's remembered choices,
 # `prompt-measurements.jsonl` is the history that panel reads its counts from, `service-check.json`
-# is the last verdict and rewrites itself, and `modules.json` is the record of the last successful
-# selection. Deleting any of those at launch is the inverse of the feature.
+# is the last verdict and rewrites itself, `modules.json` is the record of the last successful
+# selection, and `dashboard-workspace.json` is the operator's dashboard preferences. Deleting any
+# of those at launch is the inverse of the feature.
+#
+# Note the mechanism, because it is the easy thing to get wrong: this list names what to DELETE,
+# so a file is persistent by omission. That makes an unlisted name *accidentally* persistent, and
+# accidental persistence of session material is exactly the bug class this sweep exists to close.
+# `dashboard-workspace.json` is listed here by name so it is persistent deliberately, reviewed as
+# such, and not mistaken for a leftover on the next pass through this function.
 HARNESS_SECRET_RESIDUE=(nrp-api-key bridge-token)
 HARNESS_SESSION_RESIDUE=(
   extension-snapshot extension-snapshot.new extension-snapshot.tar
