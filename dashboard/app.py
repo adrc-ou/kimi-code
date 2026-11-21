@@ -115,11 +115,37 @@ class Screen:
         return self
 
     def __exit__(self, *exc):
-        if self.active:
-            self.write(ansi.RESET + ansi.SHOW_CURSOR + ansi.ALT_OFF)
+        self.release()
         if self.saved is not None:
             termios.tcsetattr(self.fd, termios.TCSADRAIN, self.saved)
         return False
+
+    def release(self) -> bool:
+        """Hand the window back to the terminal's normal buffer. Idempotent.
+
+        Returns whether anything was actually released. A second call is a no-op with a false
+        answer, because the cleanup path and the happy path both call this and only the first owns
+        the escape sequence -- writing ALT_OFF twice would drop the operator out of a buffer they
+        were never in.
+        """
+        if not self.active:
+            return False
+        self.write(ansi.RESET + ansi.SHOW_CURSOR + ansi.ALT_OFF)
+        self.active = False
+        return True
+
+    def reclaim(self) -> bool:
+        """Take the alternate screen again after a `release`.
+
+        The caller must follow this with a full repaint, never a diff: everything painted before the
+        release is gone from the terminal's memory, so a diff would compare against a grid the
+        screen no longer holds and show a half-rebuilt board.
+        """
+        if self.active:
+            return False
+        self.write(ansi.ALT_ON + ansi.HIDE_CURSOR + ansi.CLEAR)
+        self.active = True
+        return True
 
     def write(self, data):
         # One write per frame. Splitting a frame across writes is how a repaint tears:
