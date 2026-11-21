@@ -61,6 +61,7 @@ from ui.flow.columns import Column, cells, cells_fit, even_widths, longest  # no
 from ui.glyph.width import run_width  # noqa: E402
 from ui.grid import region  # noqa: E402
 from ui.grid.canvas import Canvas  # noqa: E402
+from ui.shell.keymap import legend_rows  # noqa: E402
 from ui.widget.calm import CALM, calm_frame  # noqa: E402
 from ui.widget.chart import area_chart  # noqa: E402
 from ui.widget.mark import stale, status_mark  # noqa: E402
@@ -99,12 +100,12 @@ TIME_MARKS = [(0.0, "-10m"), (0.5, "-5m"), (1.0, "now")]
 # string, or the layout decides on a width that the drawing never uses.
 # one entry per tier, and every tier is the same list of bindings -- the plan picks
 # a footer height from the shortest named tier, so the shape must stay measurable
-KEYS = (["[r] requests", "[s] stack", "[e] events", "[a] alarms", "[l] logs",
-         "[c] comfy", "[k] awake", "[x] stop when finished", "[q] quit"],
-        ["[r] req", "[s] stack", "[a] alarms", "[l] logs", "[c] comfy", "[k] awake",
-         "[x] stop idle", "[q] quit"],
-        ["[?] keys", "[x] stop idle", "[q] quit"],
-        ["[?] keys", "[q] quit"])
+# Generated from the keymap, never written out beside it. The four tiers are the approved
+# degradation -- full names at 160 columns, then actions dropping out rather than being truncated --
+# but they are now a *property* of the bindings instead of four parallel literals. This used to be
+# the only statement anywhere of what a key does, which meant nothing dispatched on it: a footer row
+# could advertise a key with no handler, and a handler could exist unmentioned (M18).
+KEYS = tuple(tuple(row) for row in legend_rows())
 # Cards in one band reserve the same number of rows below their plot, so the two
 # charts share a baseline instead of each floating at its own height.
 CHART_RESERVE = 6
