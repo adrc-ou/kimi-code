@@ -53,7 +53,7 @@ the manifest format, OAuth/disabled scope and review workflow.
 }
 ```
 
-`schema_version` and `label` are required. All other fields default to empty.
+`schema_version` (1 or 2) and `label` are required. All other fields default to empty. Version 2 only adds the optional `dashboard` block below, so a version-1 module behaves exactly as before.
 Labels must be nonempty and contain no terminal control characters. Directories
 are relative to the writable workspace and cannot contain `..`. Initialization
 creates missing directories without replacing existing data or following links.
@@ -76,6 +76,59 @@ removing this module folder removes those instance tags and its private
 `module-data/<id>/` installation. In-use Docker images cannot be removed; startup stops so you can stop
 the owning session and retry. Stop all sessions before uninstalling. Shared Docker build cache is not pruned.
 Persistent workspace directories and named data volumes are never deleted.
+
+## Dashboard surface (schema version 2)
+
+A module may ask the running dashboard to show a card and offer actions. This is the only route
+by which module state reaches the board: core contains no module names, and adding a card from a
+new module means editing that module's manifest, not the harness.
+
+```json
+{
+  "schema_version": 2,
+  "label": "ComfyUI",
+  "dashboard": {
+    "card": {
+      "card_id": "module",
+      "card_title": "MODULES",
+      "title": ["ComfyUI   v0.21.4", "ComfyUI", "Comfy"],
+      "action": ["[c] restart \u2014 hard, ends running jobs", "[c] restart"],
+      "weight": 0.5, "min_w": 22, "min_h": 6, "tier": 2, "band": 2,
+      "rows": [
+        {"ink": "emphasis", "columns": [["queue 3", "3 queued"], ["2 active", "2"]]}
+      ]
+    },
+    "sources": [{"id": "status", "hook": "module_dashboard", "interval_s": 2}],
+    "actions": [{"id": "restart", "label": "Restart ComfyUI",
+                 "confirm": "Restarting ComfyUI will terminate any jobs in progress.",
+                 "hook": "module_dashboard_action"}]
+  }
+}
+```
+
+Every phrase is a ladder, longest first, and the row is dropped whole when none of it fits. Values
+that cannot shorten are what force a board to truncate a label mid-word.
+
+A manifest declares **content, never presentation**. `accent`, `colour`, `glyph` and `icon` are
+rejected at load, as is a row naming an `ink` role outside `emphasis`, `detail` and `muted`. Core
+owns the palette and the two glyph registers; a module that chose its own colour would break the rule
+that a card's colour is its address, and one that chose its own glyph could name a character present
+in the Nerd Font register and absent from the fallback, which an operator without that font would see
+as a hole. Validation happens when the manifest is read, not while the board paints.
+
+`card_id` is optional; without it the card is registered as `module_<folder>`. Set it only to take
+over an existing card slot.
+
+An action is confirmed by the core before it runs. A manifest declaring an action with no `confirm`
+text is refused, so an action cannot be written that forgets to be careful.
+
+`module_dashboard` and `module_dashboard_action` are optional hooks in `module.sh`, alongside the
+lifecycle hooks below. `module_dashboard` prints exactly one JSON object to stdout, must be read-only,
+non-interactive and bounded, and is skipped if absent; the dashboard treats a module that reports
+nothing as state it does not know rather than as state that is fine.
+
+The static content above is drawn from the manifest. Live values come from the hook, so a manifest is
+never rewritten because a queue depth changed.
 
 ## Selection and ordering
 
@@ -116,6 +169,8 @@ The launcher calls hooks for each selected module in selection order:
 | `module_install` | Install immutable, verified application/dependency artifacts outside the workspace. |
 | `module_check_build` | Verify built services/backend after the core Compose build. |
 | `module_start` | Start any native services and wait for readiness; Compose starts afterward. |
+| `module_dashboard` | Print one JSON object of live dashboard values. Read-only, bounded, optional. |
+| `module_dashboard_action` | Run one declared dashboard action; `$1` is the action id, already confirmed by the core. |
 
 All version and required-environment questions complete before installation.
 Hooks run in the launcher's own shell and keep its stdin, which is what lets a
