@@ -731,7 +731,10 @@ retained-surface/damage work from §3.4, because the contract is what makes it p
 to know which surface to invalidate. **Acceptance: the painters take no argument that is
 not `area`, `surface`, or a props value; a unit test constructs two `RequestProps` with
 different `BarMode` values in the same process and both paint correctly, which is
-impossible today; golden grids identical; one-card-dirty repaint < 6 ms, goal < 3 ms.**
+impossible today; golden grids identical; one-card-dirty repaint < 6 ms, goal < 3 ms; and
+**the two sabotage patches recorded in the manifesto's M1 — `CAP_FRAC` and `CALM_ART`
+today invisible to the goldens because they are bound as default arguments — are both
+detected**, which is the executable form of "the painters take props by value".
 
 ### Step 5 — Registry, model, and the end of ambient everything
 

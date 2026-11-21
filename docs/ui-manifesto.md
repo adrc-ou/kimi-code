@@ -47,6 +47,18 @@ next call reads the new value.
 *Kept by:* the painter type signature (no zero-argument data reads), plus a source
 check that fails on a free-variable reference into the fixture namespace.
 
+*And demonstrated, in the act of writing this:* step 0's golden store was tested by
+patching module globals to prove the check can fail (M24). Patching `canvas.ACC` was
+caught with coordinates. Patching `board.CAP_FRAC` and `board.CALM_ART` was **invisible** —
+not because the goldens were weak, but because those names are bound as *default
+arguments* (`def d_capacity(cv, x, y, w, h, g, frac=CAP_FRAC)`), so the value the painter
+actually uses was frozen at import time and no caller, test or otherwise, can reach it.
+That is M1 not as a style preference but as a hard untestability: a widget whose inputs
+are default arguments has exactly one legal state, and the fixture has fused with the
+code so thoroughly that the difference between "the board shows 68.1%" and "the board is
+a board that shows 68.1%" has been erased. Step 4's acceptance criterion is therefore not
+"the painters take props" but "the two sabotage patches above are detected".
+
 ### M2 — State flows one way, through named seams
 
 Sources feed a model. The model feeds geometry. Geometry feeds a cell grid. The grid
