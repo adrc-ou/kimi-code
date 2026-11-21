@@ -20,12 +20,14 @@ import struct
 import sys
 import termios
 import tty
+from pathlib import Path  # noqa: E402
 
 import ansi
 import board
 from ui.app.overlay import UIState, dispatch  # noqa: E402
 from ui.glyph.tier import NF_G, PLAIN_G
 from ui.model.messages import Resized  # noqa: E402
+from ui.replay import model_from_report  # noqa: E402
 from ui.shell import (
     keymap,  # noqa: E402
     loop,  # noqa: E402
@@ -57,10 +59,22 @@ def term_size(fd):
     return 80, 24
 
 
-def frame(cols, rows, tier, draining=False, quiet=False, refused=0):
+def props_from_report(path):
+    """Props built from a captured report, or None when no report was asked for.
+
+    Read once, at start-up. A replay is a snapshot and says so; re-reading the file on every frame
+    would make the board look live without it being live, which is the worse of the two options.
+    """
+    if not path:
+        return None
+    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    return board.props_from_model(model_from_report(payload)[0])
+
+
+def frame(cols, rows, tier, draining=False, quiet=False, refused=0, props=None):
     g = NF_G if tier == "nerd" else PLAIN_G
     return board.draw_board(cols, rows, g, draining=draining, quiet=quiet,
-                          refused=refused)
+                          refused=refused, p=props)
 
 
 def render_text(cols, rows, tier, **kw):
@@ -114,7 +128,7 @@ class Screen:
         self.stream.flush()
 
 
-def run(tier, drain=False, quiet=False, out=None):
+def run(tier, drain=False, quiet=False, out=None, props=None):
     stream = out or sys.stdout
     screen = Screen(stream)
     resize = os.pipe()
@@ -175,7 +189,7 @@ def run(tier, drain=False, quiet=False, out=None):
                 nonlocal previous, want_refresh
                 cols, rows = term_size(screen.fd)
                 cv = frame(cols, rows, tier, draining=ui.modes.on("drain") or drain,
-                           quiet=quiet, refused=ui.modes.shown)
+                           quiet=quiet, refused=ui.modes.shown, props=props)
                 # A layout change cannot trust the stored grid: every coordinate the diff compares
                 # against may have moved. A paint change can, which is what keeps a ticking counter
                 # at a few hundred bytes instead of a full redraw.
@@ -214,10 +228,15 @@ def main(argv=None):
     ap.add_argument("--check", action="store_true",
                     help="run the board's conformance checks and exit (no terminal "
                          "needed; covers BOTH registers, so --tier is ignored)")
+    ap.add_argument("--replay", metavar="REPORT",
+                    help="paint from a captured proxy report instead of the static fixtures; "
+                         "proves the data path end to end without needing a running stack")
     ap.add_argument("--snapshot", metavar="COLSxROWS",
                     help="print one frame at this size and exit (no terminal needed)")
     ap.add_argument("--format", choices=("text", "ansi", "json"), default="text")
     args = ap.parse_args(argv)
+
+    replayed = props_from_report(args.replay)
 
     if not args.check and args.tier is None:
         ap.error("--tier is required when rendering a frame (nerd or plain); "
@@ -237,19 +256,21 @@ def main(argv=None):
         except ValueError:
             ap.error("--snapshot wants COLSxROWS, e.g. 160x48")
         if args.format == "json":
-            print(render_json(cols, rows, args.tier, draining=args.drain, quiet=args.quiet))
+            print(render_json(cols, rows, args.tier, draining=args.drain, quiet=args.quiet,
+                              props=replayed))
         elif args.format == "ansi":
             sys.stdout.write(ansi.paint(frame(cols, rows, args.tier, draining=args.drain,
                                               quiet=args.quiet)))
         else:
-            print(render_text(cols, rows, args.tier, draining=args.drain, quiet=args.quiet))
+            print(render_text(cols, rows, args.tier, draining=args.drain, quiet=args.quiet,
+                          props=replayed))
         return 0
 
     if not sys.stdout.isatty():
         print("dashboard: stdout is not a terminal; use --snapshot COLSxROWS",
               file=sys.stderr)
         return 2
-    return run(args.tier, drain=args.drain, quiet=args.quiet)
+    return run(args.tier, drain=args.drain, quiet=args.quiet, props=replayed)
 
 
 if __name__ == "__main__":

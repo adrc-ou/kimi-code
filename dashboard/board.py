@@ -61,6 +61,7 @@ from ui.flow.columns import Column, cells, cells_fit, even_widths, longest  # no
 from ui.glyph.width import run_width  # noqa: E402
 from ui.grid import region  # noqa: E402
 from ui.grid.canvas import Canvas  # noqa: E402
+from ui.model.dashboard import EvictionFacts  # noqa: E402
 from ui.shell.keymap import legend_rows  # noqa: E402
 from ui.widget.calm import CALM, calm_frame  # noqa: E402
 from ui.widget.chart import area_chart  # noqa: E402
@@ -184,6 +185,7 @@ class BoardProps:
     calm_art: str
     calm_quiet: str
     calm_ink: str
+    images: object
 
 
 
@@ -237,6 +239,34 @@ def _selected_modules():
     return out
 
 
+def props_from_model(model) -> BoardProps:
+    """Board props derived from live facts rather than from the mock fixtures.
+
+    Same `BoardProps`, different origin, which is the whole point of the props work in step 4: the
+    painters never learn whether they are drawing a captured payload or a live one, so the code path
+    an operator sees in a replay test is the code path that runs for real.
+
+    Several fields are deliberately left at the fixtures. `/healthz` has no per-request view, and a
+    table of in-flight requests must come from the new `/inflight` endpoint rather than be invented
+    here; `calm_*` is presentation, not state. `tests/test_ui_replay.py` asserts which fields this
+    function is responsible for, so a later reader cannot tell whether a placeholder is pending work
+    or finished work.
+    """
+    fixtures = props_from_fixtures()
+    lanes = tuple(
+        (lane.name, str(lane.active), str(lane.queued), f"{lane.reservation:,}",
+         f"{(lane.reservation / lane.context * 100.0) if lane.context else 0.0:.1f}%", lane.limit)
+        for lane in sorted(model.lanes.values(), key=lambda item: item.name))
+    return dataclasses.replace(
+        fixtures,
+        capacity_frac=(model.pool.reserved / model.pool.budget) if model.pool.budget else 0.0,
+        lanes=lanes or fixtures.lanes,
+        images=model.images,
+        # Image counters are the one live figure the throughput card shows today.
+        calm_quiet=fixtures.calm_quiet,
+    )
+
+
 def props_from_fixtures() -> BoardProps:
     """Lift the static mock data into a props value. Step 5 replaces this with the real model."""
     return BoardProps(
@@ -253,6 +283,10 @@ def props_from_fixtures() -> BoardProps:
         calm_art=CALM_ART,
         calm_quiet=CALM_QUIET,
         calm_ink=CALM_INK,
+        # The same numbers the approved picture shows, so the default frame is unchanged and the
+        # live path can be exercised by replacing this one field.
+        images=EvictionFacts(seen=12, pending=3, evicted=12, forced_rereads=2,
+                             bytes_freed=4_100_000),
     )
 
 
@@ -509,6 +543,7 @@ def _pack(iw, options):
 def d_throughput(cv, x, y, w, h, g, p):
     TOK_SERIES, TIME_MARKS, CHART_RESERVE = (
         p.token_series, p.time_marks, p.chart_reserve)
+    ev = p.images
     ix, iy, iw, ih = card(cv, x, y, w, h, g, title=f"{g['chart']} THROUGHPUT", accent=CYA)
     last = y + h - 2
     # Four lines, not five: every note row is a row taken from the plot, and a
@@ -518,8 +553,10 @@ def d_throughput(cv, x, y, w, h, g, p):
     notes = [c for c in (
         [["busy 18m 04s of 2h 14m", "busy 18m 04s"],
          ["82% of the window idle", "82% idle"]],
-        [["images 12 evicted", "12 evicted"], ["4.1 MB freed", "4.1 MB"],
-         ["2 forced re-reads", "2 forced"], ["3 pending", "3"]],
+        [[f"images {ev.evicted} evicted", f"{ev.evicted} evicted"],
+         [f"{_megabytes(ev.bytes_freed)} MB freed", f"{_megabytes(ev.bytes_freed)} MB"],
+         [f"{ev.forced_rereads} forced re-reads", f"{ev.forced_rereads} forced"],
+         [f"{ev.pending} pending", f"{ev.pending}"]],
         [["1,284 requests this session", "1,284 requests"], ["12 retried", "12"],
          ["0 refused", "0"]],
         [["first token p50 0.4s", "p50 0.4s"], ["p95 6.4s"], ["p99 12.2s"]],
@@ -1108,6 +1145,16 @@ def draw_board(W, H, g, reg=None, draining=False, quiet=False, p=None, cache=Non
 # ----------------------------------------------------------- technique plates --
 
 
+def _megabytes(value) -> str:
+    """Bytes as the one-decimal megabytes the card shows.
+
+    Rounds the way the approved picture rounds, and is a function rather than an inline expression
+    because three phrases on this line -- "4.1 MB freed", "4.1 MB", and the ticker's own byte count
+    -- must not disagree about the same number.
+    """
+    return f"{(value or 0) / 1_000_000:.1f}"
+
+
 def _card_props(name, p):
     """The slice of the board's props one card actually reads, as a hashable value.
 
@@ -1116,7 +1163,10 @@ def _card_props(name, p):
     """
     return {
         "capacity": (p.capacity_frac, p.rate_series, p.chart_reserve),
-        "throughput": (p.token_series, p.chart_reserve),
+        # Every field the card reads, including the eviction facts. A cache key that omits a field
+        # the painter uses is worse than no cache: the frame is correct on a cold start and quietly
+        # stale forever after, and the golden grids -- which always paint cold -- cannot see it.
+        "throughput": (p.token_series, p.chart_reserve, p.images),
         "requests": (p.requests, p.bar_mode),
         "lanes": (p.lanes,),
         "alarms": (p.alarms, p.calm_art),
