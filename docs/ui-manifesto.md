@@ -210,7 +210,7 @@ not close (160×48, this repository, one machine, repeatable with the commands i
 | same frame, one cell actually changed | 4.2 ms, **390 bytes** |
 
 A digit changing already costs 390 bytes on the wire — the diff is live in production,
-`app.py:149` passes the previous grid — and it should not cost 48 ms to *find out* that
+`run()` passes the previous grid — and it should not cost 48 ms to *find out* that
 only a digit changed. That is the diagnosis, and it is narrower and worse than "adopt
 diffing", because the good half is already done: **83% of every frame is repainting seven
 cards, and in steady state most of them had nothing to repaint.** Immediate mode is

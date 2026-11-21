@@ -217,11 +217,15 @@ class CardFrames(unittest.TestCase):
     """
 
     def test_each_widget_leaves_no_bound_behind(self):
+        # Painters take their data as a props value since step 4a, so the probe that used to call
+        # them with six arguments now has to supply the seventh. Passing the fixtures keeps the test
+        # about the leaked bound rather than about what the widget draws.
+        props = board.props_from_fixtures()
         for name, fn in sorted(board.DRAW.items()):
             for quiet in (False, True):
                 cv = Canvas(60, 20)
                 kwargs = {"alarms": []} if (name == "alarms" and quiet) else {}
-                fn(cv, 2, 2, 56, 16, NF_G, **kwargs)
+                fn(cv, 2, 2, 56, 16, NF_G, props, **kwargs)
                 with self.subTest(widget=name, calm=quiet):
                     self.assertEqual(len(cv.bounds), 1,
                                      f"{name} left {len(cv.bounds) - 1} bounds unpopped")
@@ -255,8 +259,8 @@ class SelfTest(unittest.TestCase):
         # path -- and require the checker to see it. A conformance check that has never
         # been observed failing is not evidence that it can fail.
         real = board.d_alarms
-        def leaky(cv, x, y, w, h, g, **kw):
-            out = real(cv, x, y, w, h, g, **kw)
+        def leaky(cv, x, y, w, h, g, p=None, **kw):
+            out = real(cv, x, y, w, h, g, p, **kw)
             cv.raw(x, y, g["c_tl"], tokens.RED, tokens.VOID)      # re-open a bound by hand
             cv.push(x + 2, y + 2, w - 4, h - 4)
             return out

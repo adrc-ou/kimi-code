@@ -83,7 +83,7 @@ no `COLORTERM`. This is the most important fact in the document.
 | `canvas.py` | 1,260 | Colour math · UCD widths · text metrics · `Canvas` · 12 drawing helpers · chart scales · figlet · audits |
 | `board.py` | 935 | Fixtures · `plan()` · seven painters · chrome · technique plates |
 | `spec.py` | 558 | 19 conformance checks, the size ladder, the contrast table |
-| `app.py` | 225 | Raw mode, `SIGWINCH` repaint, snapshot/`--check` CLI |
+| `app.py` | 225 | Raw mode, `SIGWINCH` repaint, snapshot and conformance-run CLI |
 | `ansi.py` | 166 | SGR emission, full and diffed, sync-update wrapped |
 
 Entry points are `./dashboard/nerd` and `./dashboard/plain`.
@@ -249,7 +249,7 @@ Three consequences that are the actual work:
 
 1. **`measure` replaces the phrasing ladder's `if`s.** The ladder is not abstracted at
    all today: `longest`/`_pack` is called from **34 sites in 10 functions**, each in the
-   same expression that positions the text it chose — and `board.py:283` goes further and
+   same expression that positions the text it chose — and `d_capacity` goes further and
    re-derives a figure from a budget literal inside a painter,
    `f"{332500 * frac / 1000:.1f}k / 332.5k"`, which is M2 violated from the other
    direction. Under the contract a `Columns` widget is given `[Col(label="carried",
@@ -447,8 +447,8 @@ reservation, exclusivity, counter ids, engine liveness, the eviction statistics,
 recovery snapshot, and the enforcement counters. The dashboard is less of a data
 engineering project than it looked in the design phase, and more of a rendering project.
 
-**Transport.** The proxy is not published to the host and will not be: `compose.yaml:310`
-publishes exactly one port, `127.0.0.1:5494`, and `tools/compose_hygiene.py` forbids
+**Transport.** The proxy is not published to the host and will not be: the `kimi-agent` service publishes exactly
+one port, `127.0.0.1:5494`, and `tools/compose_hygiene.py` forbids
 binds and non-loopback publishes for reasons documented in `AGENTS.md`. The sanctioned
 host↔network path already exists for the service check — `harness_compose exec -T
 kimi-agent python3 /opt/kimi-runtime/tools/check_services.py --report /tmp/…` and then
@@ -456,7 +456,7 @@ kimi-agent python3 /opt/kimi-runtime/tools/check_services.py --report /tmp/…` 
 precedent rather than inventing a channel: a short-lived in-network poller writes a
 0600 snapshot into the instance runtime directory, which the host-side dashboard reads.
 `/healthz` deliberately omits the host log directory *because the agent container can
-reach it* (`proxy/model_proxy.py:2869`), and that reasoning must not be quietly reversed
+reach it* (the `log` block of `health()`), and that reasoning must not be quietly reversed
 by publishing 8080 to make a chart smoother.
 
 **`/inflight` is the one genuinely new upstream surface.** A new, authenticated,
@@ -593,7 +593,7 @@ machine spread the frame across 45.7–49.0 ms (±4%), so floors are set with th
 them and a CI assertion is written against a *cell count*, never against one number.
 
 Two of these are the design. **390 bytes** is what the board already transmits when one
-cell changes, because the diff at `app.py:149` is live and correct — the emission half of
+cell changes, because the diff in `run()` is live and correct — the emission half of
 M9 is done. **40 ms** is what it costs to discover that, paid whether anything changed
 or not: the problem is construction, not transmission. That is why §3.4 abandons
 immediate-mode rebuild, and why nothing has to be invented to replace the diff.
@@ -620,19 +620,19 @@ separate steps rather than one performance phase.
 
 The same ~48 ms is paid twice more, in currencies that are easier to ignore and worse to
 live with. `spec.py`'s `resize_ladder` paints **7,424 canvases** — two tiers × 29 heights
-× 32 widths × drain × alarms — and both tiers' `--check` runs measured **7 minutes 26
+× 32 widths × drain × alarms — and both tiers' `app.py --check` runs measured **7 minutes 26
 seconds** wall clock together, about 3.7 minutes each (that batch, plus 54.6 s for the 21
 unit tests, was the whole 504.8 s). Which is exactly what it means for a conformance suite
 to be too slow to run before committing: a check nobody runs is a check that does not
 exist (M24). And `--snapshot`, the single-frame path an operator reaches for when a
 picture looks wrong in front of them, pays 48 ms of rebuild plus 8.4 ms of emission to
 print one static grid. Step 2's acceptance therefore covers the suite as well as the
-frame: **`--check` for both tiers completes in under 60 seconds at unchanged coverage**,
+frame: **`app.py --check` for both tiers completes in under 60 seconds at unchanged coverage**,
 which the metrics fix gets most of the way there alone.
 
 #### Correction after step 2: the published baseline was double the real work
 
-`--check` takes a `--tier` flag and then ignores it: `spec.check()` paints both glyph registers
+`app.py --check` takes a `--tier` flag and then ignores it: `spec.check()` paints both glyph registers
 itself, so running it once per tier computed the identical 19 checks twice. The "7 m 26 s for both
 tiers" figure above is therefore **225 s of unique work done twice**, not 450 s of work. The
 corrected comparison is 225 s → 91 s for a single run that still covers both registers.
@@ -786,7 +786,7 @@ clean; `import dashboard.canvas` raises `ModuleNotFoundError`.**
 
 §7.1. Land the measurement harness alongside it so the numbers are CI's, not mine.
 **Acceptance: static full rebuild < 30 ms as the committed floor, with the measured
-landing point around 25.7 ms recorded (§7); text metrics < 0.3 ms; `--check` for both
+landing point around 25.7 ms recorded (§7); text metrics < 0.3 ms; `app.py --check` for both
 tiers under 60 seconds at unchanged coverage (measured baseline: 7 m 26 s); byte-identical grids; `budget.py` committed and failing
 when any floor is broken.** The sub-10 ms figures belong to step 4a's retained surfaces
 and must not be asserted here, because the metrics fix cannot reach them — and a floor
@@ -869,7 +869,7 @@ All 19 checks survive the conversion and each is re-expressed against the contra
 rather than against `board.py`. Three of them are the reason the rest can be trusted:
 `card frames` (proved falsifiable — delete a corner, get 36 problems), `calm holds
 space` (proved — remove the artwork, get 24), and `tier parity` (proved — recolour one
-tier's corner, watch it fail). `spec.py:325` reads `BAR_MODE` from a star-import, so a
+tier's corner, watch it fail). `bar_channel_audit` reads `BAR_MODE` from a star-import, so a
 check that depends on ambient configuration is corrected as part of step 4: the check
 receives the props like everything else.
 
