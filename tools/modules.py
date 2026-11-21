@@ -64,7 +64,10 @@ def discover(root):
             # shape. Unwrapped, it reached the operator as a bare JSONDecodeError naming a byte
             # offset in a file the message never identified.
             raise ValueError(f"Invalid module manifest: {path.name}") from exc
-        if not isinstance(doc, dict) or doc.get("schema_version") != 1 or not isinstance(
+        # 1 and 2 are both readable: version 2 only adds the optional `dashboard` block, and a
+        # module that never declares one behaves exactly as it did. Rejecting 2 outright would
+        # make adding surface to the board a breaking change to every other module.
+        if not isinstance(doc, dict) or doc.get("schema_version") not in (1, 2) or not isinstance(
             doc.get("label"), str
         ):
             raise ValueError(f"Invalid module manifest: {path.name}")

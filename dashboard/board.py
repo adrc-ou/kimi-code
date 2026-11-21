@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import os
 import pathlib
 import sys
 from dataclasses import dataclass
@@ -65,6 +66,18 @@ from ui.widget.chart import area_chart  # noqa: E402
 from ui.widget.mark import stale, status_mark  # noqa: E402
 from ui.widget.meter import meter, meter_group, row_band  # noqa: E402
 from ui.widget.panel import card  # noqa: E402
+
+# Where modules declare themselves. Overridable so the loader is testable against a
+# fixture directory rather than this repository's real module set.
+MODULES_DIR = pathlib.Path(os.environ.get("HARNESS_MODULES_DIR",
+                             str(pathlib.Path(__file__).resolve().parents[1]
+                                    / "modules")))
+
+#: Colours the approved picture already gave particular cards, keyed by card id. Present so
+#: that moving a card's content into a manifest does not also move its address, and keyed by
+#: card rather than module because keying it by module would reintroduce the coupling this
+#: removal exists to end.
+APPROVED_CARD_ACCENTS = {"module": CYA}
 
 # ------------------------------------------------------------------ mock data --
 
@@ -174,14 +187,53 @@ class BoardProps:
 
 
 def _module_carddefs():
-    """Cards declared by enabled modules, read from their manifests.
+    """Cards declared by the modules in this repository.
 
-    Empty for now, and that is the point: the board used to hard-code ComfyUI in `d_module`, which
-    meant a second module required editing core. Step 7 fills this in from `module.json`; until then
-    the registry path is exercised by the foreign-module test rather than by a live module, so the
-    contract is real before the producer exists (M4).
+    Core used to contain ComfyUI: its name, its version line, its restart action and its queue and
+    backend facts were written into `d_module`, so a second module meant editing core -- the one
+    place
+    the interface broke the harness's own promise that a module needs no core edit. That content now
+    lives in `modules/comfyui/module.json` and this reads it (M4).
+
+    `APPROVED_ACCENTS` pins the colour this card already had. That is the registry being *told* an
+    identity rather than dealing one, and the distinction is recorded rather than hidden:
+    `throughput`
+    and `module` share CYA, which M12 says should be impossible. Fixing it moves a pixel on a
+    picture
+    the operator approved, so it stays grandfathered until they say otherwise -- see GRANDFATHERED
+    in
+    ui.app.registry.
     """
-    return ()
+    from ui.app.module_surface import card_defs
+
+    surfaces: dict = {}
+    # keyed by the directory name, which is the module's stable id per docs/modules.md -- the folder
+    # name is the identifier, the label is display text.
+    selected = [(parent.name, parent) for parent, _manifest in _selected_modules()]
+    # Accents are passed by CARD id, not module id. Core is allowed to know that the card called
+    # "module" is cyan; it is not allowed to know which module fills it. Passing the module name
+    # here -- which is what this line first did -- is exactly the coupling the grep in
+    # tests/test_ui_module_surface.py exists to refuse, and it survived until that test ran.
+    return card_defs(selected, accents=dict(APPROVED_CARD_ACCENTS), surfaces=surfaces,
+                     by_card_id=True)
+
+
+def _selected_modules():
+    """(module_dir, manifest_path) for each module that ships a manifest, in name order.
+
+    Registration order decides which accent a module is dealt when it does not carry one, so it
+    has to
+    be a defined order rather than whatever the filesystem yields. `HARNESS_MODULES_DIR` overrides
+    the
+    root so the loader can be tested against a fixture tree instead of this repository's real
+    modules.
+    """
+    out = []
+    if not MODULES_DIR.is_dir():
+        return out
+    for manifest in sorted(MODULES_DIR.glob("*/module.json")):
+        out.append((manifest.parent, manifest))
+    return out
 
 
 def props_from_fixtures() -> BoardProps:
@@ -223,8 +275,6 @@ _CORE_CARDS = (
             weight=0.70, min_w=26, min_h=6, tier=1, band=1, accent=RED),
     CardDef("stack", ("STACK",), "server", lambda *a, **k: None,
             weight=0.62, min_w=24, min_h=6, tier=2, band=2, accent=GRN),
-    CardDef("module", ("MODULES",), "mod", lambda *a, **k: None,
-            weight=0.50, min_w=22, min_h=6, tier=2, band=2, accent=CYA),
 )
 
 CARDS = {c.id: {"w": c.weight, "min_w": c.min_w, "min_h": c.min_h, "tier": c.tier}
@@ -909,35 +959,14 @@ def d_stack(cv, x, y, w, h, g, p):
     cv.pop()
 
 
-def d_module(cv, x, y, w, h, g, p):
-    ix, iy, iw, ih = card(cv, x, y, w, h, g, title=f"{g['mod']} MODULES", accent=CYA)
-    status_mark(cv, ix, iy, longest(iw - 2, "ComfyUI   v0.21.4", "ComfyUI v0.21.4",
-                                    "ComfyUI", "Comfy"), True, g)
-    if iy + 1 <= y + h - 2:
-        cv.put(ix, iy + 1, g["refresh"], fg=FAINT)
-        cv.fit(ix + 2, iy + 1, longest(iw - 2, "[c] restart — hard, ends running jobs",
-                                       "[c] restart (hard)", "[c] restart", "[c]"),
-               fg=FAINT)
-    if iy + 2 <= y + h - 2:
-        cells(cv, ix, iy + 2, iw, [["queue 3", "3 queued"], ["2 active", "2"],
-                                   ["0 failures", "0"]], fgs=[DIM] * 3)
-    for k, line in enumerate((
-            ([["backend MPS", "MPS"], ["bsd-sandbox on", "sandbox on"]],),
-            ([["images 2 built", "2 built"], ["custom nodes 41", "nodes 41"],
-              ["lock verified", "verified"]],),
-            ([["since launch 412 images", "412 images"], ["38 min generating", "38 min"]],),
-    )):
-        if iy + 3 + k <= y + h - 2:
-            cols = line[0]
-            cells(cv, ix, iy + 3 + k, iw, cols, fgs=[FAINT] * len(cols))
-    cv.pop()
-
-
+# Six core cards, plus whatever the selected modules declared. Nothing from here down may name a
+# module: the painter that used to hold ComfyUI's content is gone, and a new module arrives by
+# adding
+# a manifest rather than by editing this file (M4).
 REGISTRY = build(
-    {c.id: dataclasses.replace(c, paint=p) for c, p in zip(
-        _CORE_CARDS, (d_capacity, d_throughput, d_requests, d_lanes, d_alarms, d_stack,
-                      d_module), strict=True)},
-    # a module's card lands here; nothing in this file needs to know it exists (M4)
+    {c.id: dataclasses.replace(c, paint=fn) for c, fn in zip(
+        _CORE_CARDS,
+        (d_capacity, d_throughput, d_requests, d_lanes, d_alarms, d_stack), strict=True)},
     module_cards=_module_carddefs())
 CARDS = {c.id: {"w": c.weight, "min_w": c.min_w, "min_h": c.min_h, "tier": c.tier}
          for c in REGISTRY}

@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "label": "ComfyUI",
   "workspace_directories": [
     "comfyui/custom_nodes",
@@ -13,5 +13,105 @@
   "images": [
     "adrc-comfyui-cuda",
     "adrc-comfyui-ui"
-  ]
+  ],
+  "dashboard": {
+    "card": {
+      "card_id": "module",
+      "card_title": "MODULES",
+      "weight": 0.5,
+      "min_w": 22,
+      "min_h": 6,
+      "tier": 2,
+      "band": 2,
+      "title": [
+        "ComfyUI   v0.21.4",
+        "ComfyUI v0.21.4",
+        "ComfyUI",
+        "Comfy"
+      ],
+      "action": [
+        "[c] restart — hard, ends running jobs",
+        "[c] restart (hard)",
+        "[c] restart",
+        "[c]"
+      ],
+      "rows": [
+        {
+          "ink": "emphasis",
+          "columns": [
+            [
+              "queue 3",
+              "3 queued"
+            ],
+            [
+              "2 active",
+              "2"
+            ],
+            [
+              "0 failures",
+              "0"
+            ]
+          ]
+        },
+        {
+          "ink": "detail",
+          "columns": [
+            [
+              "backend MPS",
+              "MPS"
+            ],
+            [
+              "bsd-sandbox on",
+              "sandbox on"
+            ]
+          ]
+        },
+        {
+          "ink": "detail",
+          "columns": [
+            [
+              "images 2 built",
+              "2 built"
+            ],
+            [
+              "custom nodes 41",
+              "nodes 41"
+            ],
+            [
+              "lock verified",
+              "verified"
+            ]
+          ]
+        },
+        {
+          "ink": "detail",
+          "columns": [
+            [
+              "since launch 412 images",
+              "412 images"
+            ],
+            [
+              "38 min generating",
+              "38 min"
+            ]
+          ]
+        }
+      ]
+    },
+    "sources": [
+      {
+        "id": "status",
+        "hook": "module_dashboard",
+        "interval_s": 2.0
+      }
+    ],
+    "actions": [
+      {
+        "id": "restart",
+        "label": "Restart ComfyUI",
+        "confirm": "Restarting ComfyUI will terminate any jobs in progress. Are you sure?",
+        "hook": "module_dashboard_action"
+      }
+    ]
+  }
 }
