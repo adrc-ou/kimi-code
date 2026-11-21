@@ -1,0 +1,837 @@
+# Dashboard architecture
+
+The build plan for the harness interface: one engine underneath the launch flow, the
+running dashboard, the embedded shell, and every overlay between them. It is rooted in
+[the interface manifesto](ui-manifesto.md) and cites principles by number (M1, M9, …);
+where a decision below contradicts an instinct the manifesto does not state, the
+manifesto wins and this document is wrong.
+
+This is a plan, not an implementation. Nothing here has been built except the mockup in
+§2, which exists and is approved.
+
+---
+
+## 1. What was asked and what the answer is
+
+The question was whether the current mockup already follows the stated best practices:
+a presentation layer decoupled from data, a reusable component library, idiomatic code,
+a coherent design system, extensibility, and efficient granular updates.
+
+**No, on five of six counts, for one structural reason.** The mockup was built as a
+*faithful port of an approved picture*, and a picture is the wrong shape from which to
+abstract a system: every decision was made once, in the place it happened to be
+needed, and nothing was defined twice, so nothing was forced to become a general thing.
+The efficiency question is the only one with a numerical answer, and it is a hard no
+(§7). The saving answer — the reason this is a conversion and not a rewrite — is that
+the mockup already contains the *invariants*, and invariants are the expensive part. The
+parity check, the contrast table, the seventeen shape checks, the bounds reporting, the
+constraint solver at the heart of `plan()`: those encode real decisions and they
+survive intact. What does not survive is the file layout, the global variables, and the
+absence of a component contract.
+
+| Best practice | Today | The evidence |
+| --- | --- | --- |
+| Presentation decoupled from data | **No** | Six painters read ten module-level fixtures (M1) |
+| Reusable composable components | **Partial** | 42 functions in one file, no contract, no composition, no registry (M3, M4) |
+| Idiomatic, smell-free | **Mostly** | Star-imports, ambient reads, no layer boundary (M2) |
+| Coherent design system | **No** | 21 hex constants, no tiers, legibility floors scattered (M11) |
+| Extensible | **No** | `d_module` is hardcoded ComfyUI (M4) |
+| Lightweight, granular updates | **No** | The wire is already granular (a live diff, 390 bytes for a one-cell change); the 49 ms of CPU to *produce* that grid is not (M9) |
+| Responsive layout | **Yes** | `plan()` is proportional with floors; verified 80×24 → 320×96 (M15) |
+| Two registers, one behaviour | **Yes** | `check_tier`/`same_roles` + grid-wide parity (M13) |
+| Honest degradation | **Yes** | `+4 more`, dropped-legend marker, space-holding cards (M16) |
+| Testability of the picture | **Yes** | 19 grid-level checks, two proven falsifiable (M23, M24) |
+
+The last four rows matter more than they look. A grid that can be asserted on cell by
+cell, and a rule that both glyph registers must produce the same grid modulo characters,
+are the two things that make every later phase in §8 safe to execute. The first six rows
+are all the same defect wearing six clothes: **there is no seam between what is true and
+what is drawn, because nothing was ever asked to be reused.**
+
+---
+
+## 2. The current inventory
+
+Two independent interface engines are in this repository. Neither knows the other
+exists — `dashboard/` contains no reference to `tools/tui`, no `Caps`, no `NO_COLOR`,
+no `COLORTERM`. This is the most important fact in the document.
+
+### `tools/tui/` — the launch flow, 7,031 lines
+
+| File | Lines | What it is |
+| --- | --- | --- |
+| `app.py` | 1,123 | The run loop and the `Step`/`View`/`Result` protocol; owns navigation |
+| `layout.py` | 802 | `Rect`, `Segment`, `Line`, `Row`, `Window` viewport, `fit`/`cut`/`wrap`, box tables |
+| `forest.py` | 745 | The tree-of-switches step (context blocks) |
+| `workspaces.py` | 781 | The directory field with the remembered list |
+| `flow.py` | 576 | Which steps have answered and where back-navigation lands |
+| `menu.py` | 473 | The list-of-options step most steps are |
+| `keys.py` | 445 | Byte→keypress `Decoder`, `Binding`, generated footer legend |
+| `paths.py` | 424 | Workspace-directory validity and what `Tab` means in one |
+| `term.py` | 397 | The terminal itself: raw mode, alt screen, capability probe |
+| `caps.py` | 335 | Colour tier, glyph tier, `NO_COLOR`, semantic `_ROLES`, width |
+| `input.py` | 294 | The one-field step, including secret entry |
+| `cells.py` | 206 | Double-buffered cell grid and the run-coalescing diff |
+| `screen.py` | 174 | The alt screen as a launcher-owned resource with a claim file |
+| `busy.py` | 133 | One spinner, serialised handoff to each foreground painter |
+| `__init__.py` | 123 | The package contract, in prose |
+
+### `dashboard/` — the board, 3,144 lines
+
+| File | Lines | What it is |
+| --- | --- | --- |
+| `canvas.py` | 1,260 | Colour math · UCD widths · text metrics · `Canvas` · 12 drawing helpers · chart scales · figlet · audits |
+| `board.py` | 935 | Fixtures · `plan()` · seven painters · chrome · technique plates |
+| `spec.py` | 558 | 19 conformance checks, the size ladder, the contrast table |
+| `app.py` | 225 | Raw mode, `SIGWINCH` repaint, snapshot/`--check` CLI |
+| `ansi.py` | 166 | SGR emission, full and diffed, sync-update wrapped |
+
+Entry points are `./dashboard/nerd` and `./dashboard/plain`.
+
+### The complementarity
+
+This is not a case of one engine being better and the other being noise. Each has
+precisely what the other lacks:
+
+| Capability | `tools/tui` | `dashboard` |
+| --- | --- | --- |
+| Per-cell foreground **and** background | ✗ (one SGR string per cell) | ✓ `(char, fg, bg)` |
+| Wide-glyph and zero-width handling | ✓ | ✓ + vendored UCD |
+| East Asian Ambiguous threading | ✓ probed from the terminal | ✗ parameter exists, never exercised |
+| Diff-and-coalesce emission | ✓ `BRIDGE=12`, sync-update | ✓ diff, no coalescing |
+| Constraint/proportional layout | ✗ (row list + viewport) | ✓ `distribute`, bands, floors |
+| Charts, meters, figures, cards | ✗ | ✓ |
+| Text flow: wrap, fit, ellipsis, padding | ✓ | ✗ |
+| Focus, paging, scrolling, help overlay | ✓ | ✗ |
+| Keymap-as-data with generated legend | ✓ | ✗ (keys are prose in a tuple) |
+| Semantic colour roles, `NO_COLOR` | ✓ (11 roles) | ✗ (34 literals) |
+| Alt-screen lifecycle ownership | ✓ claim file | ✗ |
+| Capability detection split colour/glyphs | ✓ | ✗ (assumes truecolor + a Nerd Font, by flag) |
+
+`cells.py` and `canvas.py` are the same idea at different depths: `cells.py` has the
+better *emitter* (run coalescing across a `BRIDGE` of 12 already-correct cells, so a
+cursor jump is not paid for a small gap) and the weaker *cell* (a character plus one
+attribute string, one cell per character, so no background wash except by painting
+spaces with an attribute). `canvas.py` has the better cell and the weaker emitter.
+Neither can be dropped without losing something the dashboard needs.
+
+### The merge decision
+
+**One engine, at `tools/ui/`, built by merging, and the merge favors `dashboard` for the
+cell model and `tools/tui` for everything above and below it.** Specifically: the grid
+is `Canvas`'s `(char, fg, bg)` triples; the writer is `cells.py`'s diff with `BRIDGE`
+and `?2026` framing; the vocabulary is `caps.py`'s; the key and step discipline is
+`keys.py`/`app.py`'s; the screen ownership is `screen.py`'s. `tools/tui/` is then
+rebuilt on top of it and deleted as a parallel implementation, which the operator has
+already authorised ("no qualms about deleting the existing implementation").
+
+Refusing this and keeping two engines is the failure mode with the highest cost in this
+document, because the two are *already* drifting on the questions that matter most: one
+honours `NO_COLOR` and one does not; one refuses to assume a glyph is one cell and one
+crashes when it turns out to be two.
+
+The choice against a third-party framework is M27 and is not re-opened here. Textual
+would supply the widget tree, the reactive layer, the CSS, and the theme system, and
+would require aiohttp plus a dependency set in the agent image plus a port of a visual
+language it was not designed for; Ratatui would require Rust in the build. Both are
+studied and both are cited. Neither is adopted. Ink/React is a non-starter for a
+container with no Node toolchain in the interface path.
+
+---
+
+## 3. Target architecture
+
+Paths under `tools/ui/` in this section **do not exist yet** — they are the proposed
+layout, and §8 is the order in which they get built. Every other path in this document
+that resolves was cited from the working tree and points at the line described.
+
+Nine packages, in the order of M2's one-way flow. A package may import from above it in
+this list and never from below it.
+
+```text
+tools/ui/
+├── glyph/        character truth
+│   ├── ucd.py          vendored width table, attributed, versioned, generated
+│   ├── width.py        cell_width, run_width, both memoised (M14)
+│   ├── tier.py         NF_G / PLAIN_G role tables, check_tier, same_roles (M13)
+│   └── phrase.py       the ladder: full / mid / short / drop, as data (M12, M16)
+├── chroma/       colour truth
+│   ├── math.py         rgb, mix, alpha, contrast, best_on, data_fill
+│   ├── tokens.py       tier 1: reference — the 56 values, named, no aliases
+│   ├── roles.py        tier 2: system — surface, ink, accent, state, chart
+│   └── theme.py        resolution: one pass, all derived, guarantees checked (M11)
+├── grid/         the cell truth
+│   ├── cell.py         Cell(char, fg, bg)
+│   ├── canvas.py       the grid, clip stack, bounds reporting (M25)
+│   └── region.py       damage rects; retained per-widget surfaces (M9)
+├── flow/         geometry
+│   ├── rect.py         Rect, shrink, contains
+│   ├── solve.py        Length / Min / Percentage / Ratio / Fill → rects (M15)
+│   ├── flex.py         Start / Center / End / SpaceBetween / SpaceAround
+│   └── bands.py        the board's band plan, expressed in the above
+├── widget/       molecules and organisms (M3)
+│   ├── protocol.py     measure() / render() / the stateful variant
+│   ├── panel.py        card, frame, rail, tab, wedge, corners (M17)
+│   ├── readout.py      smblock figure, fixed-decimal anchor
+│   ├── meter.py        track, groove, pressure fill, bloom head
+│   ├── chart.py        area/line, axes, gridlines, ticks, half-block caps
+│   ├── table.py        Columns: declared widths, alignment, elastic-last (M15)
+│   ├── text.py         fit, cut, wrap, pad, ladder-bound label
+│   └── mark.py         status glyph pair per tier, non-colour channel (M12)
+├── model/        state
+│   ├── messages.py     the closed set of things that can happen
+│   ├── signals.py      Signal / Computed / batch, lazy, one-way (M6, M7)
+│   ├── dashboard.py    the DashboardModel: facts, not strings (M2)
+│   └── units.py        bytes, tokens, instants, rates → display, in one place
+├── source/       the only place clocks live (M5)
+│   ├── base.py         Source: interval, backoff, staleness, one-shot
+│   ├── proxy.py        /healthz and the new /inflight, via exec-cp (M26)
+│   ├── compose.py      container state, health, restart counts
+│   ├── modules.py      the declared dashboard surface of each module (§6)
+│   └── selfcheck.py    service-check invocation
+├── shell/        the terminal, owned
+│   ├── caps.py         colour tier ⟂ glyph tier ⟂ ambiguous (probed once)
+│   ├── term.py         raw mode, alt screen, SIGWINCH, SIGCONT
+│   ├── keys.py         Decoder, Binding, lookup, legend_lines (M18)
+│   ├── screen.py       claim/release, note(), the handoff (M22)
+│   └── emit.py         diff, BRIDGE coalescing, ?2026, one write (M9)
+├── app/          the loop
+│   ├── loop.py         messages in, one paint out (M5, M6)
+│   ├── focus.py        the ring, tab order, and the case where there is none
+│   ├── overlay.py      the stack: confirm, detail, help
+│   └── registry.py     widgets, actions, cards, keybindings (M4)
+└── audit/        the picture as test surface
+    ├── invariants.py   overflow, collision, frames, parity, tone, surface
+    ├── contrast.py     the ratio table, run against the active tier (M11)
+    ├── golden.py       approved grids, both tiers, both alarm states
+    └── budget.py       the cost floor in §7, asserted in CI (M9)
+```
+
+`dashboard/board.py` becomes `tools/ui/showcase/` — fixtures plus the seven card
+definitions, which is what it always was — and the launch flow's `menu`/`forest`/
+`input`/`workspaces` become `tools/ui/step/`, peers of the dashboard under the same
+`app/` loop rather than a separate program that exits into it.
+
+### 3.1 The component contract
+
+Every widget, from a card to a single meter, is one of these two. There is no third
+shape, and a function that is not one of these two is a helper, may not paint.
+
+```python
+class Widget(Protocol):
+    def measure(self, avail: Size) -> Size:
+        """What this widget would like, needs, and refuses to go below.
+
+        Declares, never decides: it is asked, and the answer is used by the solver.
+        """
+    def render(self, area: Rect, surface: Surface, props: Props) -> None:
+        """Paint into `area`. Pure in `props`, pure against `surface`.
+
+        `surface` is the damage-recording grid, so a widget cannot repaint outside its
+        own rectangle even by accident, and cannot read outside it either.
+        """
+```
+
+```python
+class StatefulWidget(Protocol):
+    def render(self, area, surface, props, state: WidgetState) -> None: ...
+```
+
+The split is Ratatui's `Widget`/`StatefulWidget` and it earns its place by the reason
+Ratatui gives it: scroll offset, selection, and focus belong to the *application*, not
+to the widget, so a widget cannot own them and stay a pure function. Radix makes the
+same separation for the web — ship behaviour, decline to ship a look — and here it
+becomes: **a widget owns geometry and drawing; a `Props` dataclass owns content; a
+`WidgetState` owns position within content; the `theme` owns colour.** A widget body
+contains no colour literal and no phrasing choice.
+
+Three consequences that are the actual work:
+
+1. **`measure` replaces the phrasing ladder's `if`s.** The ladder is not abstracted at
+   all today: `longest`/`_pack` is called from **34 sites in 10 functions**, each in the
+   same expression that positions the text it chose — and `board.py:283` goes further and
+   re-derives a figure from a budget literal inside a painter,
+   `f"{332500 * frac / 1000:.1f}k / 332.5k"`, which is M2 violated from the other
+   direction. Under the contract a `Columns` widget is given `[Col(label="carried",
+   want=6, min=4, align="right"), …]` and the *solver* decides which columns survive, in
+   declaration order, so the ladder becomes data that a test can assert on without
+   painting, and every number in a string arrives already formatted from the model.
+2. **`surface` replaces `cv.push/pop`.** The clip stack is already correct and the frame
+   check already proves the bound stack empties, but a widget that can `pop` a bound it
+   did not push can also pop its neighbour's. A `Surface` scoped to one `Rect` makes
+   that unrepresentable, which is what removed the `--quiet` defect class (§9).
+3. **`props` are values, so M1 becomes type-enforced.** `RequestCardProps(requests:
+   tuple[Request, …], mode: BarMode)` has no way to read `BAR_MODE`.
+
+### 3.2 Geometry: constraint solving, not Cassowary
+
+Ratatui's `Layout` is the model to copy: `Layout::vertical(constraints).split(area)`
+returns an indexed list of `Rect`s, constraints are `Min(n)`, `Length(n)`,
+`Percentage(p)`, `Ratio(a, b)`, `Max(n)` and `Fill`, and `Flex` chooses what happens to
+the slack — `Start`, `End`, `Center`, `SpaceBetween`, `SpaceAround`.
+
+The solver itself is not copied. Cassowary is the wrong tool here for a reason Ratatui's
+own documentation states: when the constraints cannot all be satisfied, the result is
+*"close to what you would have expected"* and **not deterministic**. A golden-image test
+suite cannot tolerate that, and neither can a layout rule that must produce the identical
+grid on a colleague's machine. `plan()`'s current algorithm — allocate floors, then
+share the remainder by weight, then re-run if a band failed — is deterministic,
+explainable in a comment, and already verified across 200+ shapes. It is generalised,
+not replaced:
+
+```python
+solve([Min(12), Fill(3), Fill(2)], span=156, gap=2) -> [12, 86, 56]
+```
+
+with three documented rules, all already true in `plan()` and `layout_columns()`:
+floors are absolute and unsatisfiable floors are *reported*, not negotiated (M25);
+weights are fractions of the remainder, so every dimension is a ratio with a floor
+beneath it (M15); and an elastic item goes last unless it is the only one, per htop's
+command-column rule.
+
+### 3.3 Colour: three tiers, resolved once
+
+Material 3's ladder — reference, system, component — with Textual's generation rules
+and this repository's already-written legibility arithmetic.
+
+```text
+tier 1  reference   ink.void #0a0e16 · ink.page #0d1117 · accent.blue #4c9aff · …
+                    (the 21 hex constants canvas.py declares today; nothing else names them)
+tier 2  system      surface.page · surface.card · surface.raised · surface.sunken
+                    ink.primary · ink.secondary · ink.tertiary · ink.axis
+                    state.alarm · state.calm · state.warn · state.idle
+                    accent.identity[capacity|throughput|…|module.<id>]
+tier 3  component   tab.ink · rail.idle · rail.alarm · groove · plot.gridline ·
+                    meter.body · meter.head · figure.digits · drain.banner
+```
+
+Tier 2 and tier 3 are **never authored as hex values.** They are functions of tier 1
+plus a guarantee, computed once at startup and frozen — and the arithmetic is already
+doing real work, since a painted frame reaches 56 distinct colour values and 86 distinct
+`(fg, bg)` pairs out of 21 declared inputs:
+
+| Derived role | Guarantee it must satisfy | Today, ad hoc |
+| --- | --- | --- |
+| `tab.ink` | ≥ 7:1 on its own `accent.identity[i]`, whichever it is | `TAB_INK` |
+| `plot.series` | ≥ 3.2:1 on `surface.card`, hue preserved | `data_fill` |
+| `surface.sunken` | ≥ 1.10 luminance separation from `surface.card` | groove floor |
+| `plot.ground` | ≥ 1.25 separation from `surface.card` | plot floor |
+| `ink.tertiary` | ≥ 3.0:1 on `surface.card` | `FAINT` |
+| `rail.alarm` | distinct from `rail.idle` **without colour** | M12's second channel |
+
+`theme.resolve()` raises if a guarantee cannot be met, and the CI check runs the
+guarantee table against *every supported colour tier*, not only truecolor. This is what
+makes the ANSI-16 fallback real rather than decorative: the operator who has 16 colours
+gets a theme in which the same promises hold, derived from the palette they chose, which
+is exactly the argument `caps.py` makes for defaulting to slots — *"a program that only
+picks slots inherits whatever contrast they configured, instead of authoring contrast it
+has no way to measure."*
+
+That argument is also the reason §10 records truecolor-everywhere as an open question
+rather than a settled ruling: the operator chose truecolor for the dashboard, and the
+launch engine currently defaults to ANSI-16 on the same terminal for a documented
+reason. Two surfaces with two colour models on one terminal is the outcome to avoid.
+
+### 3.4 State: sources, signals, one loop
+
+The model holds facts. Every figure the board displays is either a fact from a source or
+a computed derivation of facts, and nothing else — M7, so that "reserved context" is
+counted in one place and the percentage, the colour, and the alarm all read it.
+
+```python
+@dataclass(frozen=True)
+class DashboardModel:
+    lanes: Mapping[str, LaneFacts]      # context, input cap, output clamp, reserved, in flight
+    pool: PoolFacts                     # budget, reserved, admitted-at-full-size, rate ledger
+    requests: tuple[InFlight, ...]      # correlation key, lane, state, timings, retries, waits
+    images: EvictionFacts               # seen/pending/evicted/forced, bytes freed, by conversation
+    services: tuple[ServiceFacts, ...]  # name, state, last change, evidence
+    alarms: tuple[Alarm, ...]           # stable id, severity, first-seen, acknowledged
+    events: tuple[Event, ...]           # ring buffer, severity-tagged, never blocks
+    modules: tuple[ModuleFacts, ...]    # whatever a module declared (§6)
+    session: SessionFacts               # token, instance id, workspace, keepawake, drain
+    caps: Caps                          # colour tier, glyph tier, ambiguous, size
+```
+
+Sources publish messages; messages write signals; signals declare what they dirty. Every
+source carries a stated interval and a reason for it (M10), and the reason is written
+where the interval is declared, because an interval nobody can justify is an interval
+someone will halve during a debugging session.
+
+```python
+class Message: ...
+class StatsUpdated(Message):   pool: PoolFacts; lanes: ...
+class RequestStarted(Message): key: CorrelationKey; lane: str
+class ServiceChanged(Message): name: str; was: State; now: State
+class Resized(Message):        cols: int; rows: int
+class KeyPressed(Message):     key: Key
+```
+
+The `affects` field is the whole point and it is Textual's `repaint`/`layout` flag with
+a third value: `"layout"` invalidates placement (a resize, a card appearing), `"paint"`
+invalidates cells (a digit changing), `"none"` is state the UI does not display (a
+poll that found nothing new). A batch commits once (M6); three digits moving in one
+`StatsUpdated` is one repaint, not three.
+
+Then `region.py` makes the repaint cheap, which is the correction to the plan written in
+this project's own notes. Immediate mode was chosen earlier on the theory that diffing a
+flat buffer is trivially verifiable; the measurement in §7 says that theory costs 40 ms
+of repainting seven cards — roughly 85% of every frame — and that the diff, which is already live
+and already reduces a one-cell change to 390 bytes on the wire, cannot recover any of it,
+because the cost is in building the grid rather than in emitting it. So **each card keeps
+a retained `Surface` and publishes damage rects**, and `emit.py`'s existing flat diff walks
+only the union of damaged rects against the front buffer. Rebuilding everything remains,
+but becomes what it should have been: a fallback, taken on resize, after a handoff, after
+a `SIGCONT`, and on any mismatch. That combination is not what either framework does; it
+is what the numbers say this one can afford, and it keeps Ratatui's verifiable byte-diff
+while dropping its per-frame rebuild.
+
+---
+
+## 4. What the operator sees, and where each number comes from
+
+The approved board is seven cards in three bands, a header, an optional drain banner,
+and a footer. Under the manifest rule that a source is only added when the card needs
+it, here is the whole of it — no row in this table is speculation about data that
+might exist, and the two cells marked **new** are the only new production code outside
+the interface in the entire plan.
+
+| Card | Figure | Origin | Status |
+| --- | --- | --- | --- |
+| CAPACITY | reserved / budget, %, in flight | `/healthz` → `enforcement.snapshot()` counters | **exists** |
+| | rate waits, guard rejections, policy errors | `/healthz` → `stats.*` | **exists** |
+| | "alone ≥ 350k", running alone | `/healthz` → `lanes.*.exclusive`, `reservation` | **exists** |
+| | series history | dashboard-side ring buffer (samples are events, not state) | new, trivial |
+| THROUGHPUT | tokens/s now, session mean, busy window | `/healthz` → usage accounting + `stats.usage_*` | **exists** |
+| | first-token p50/p95/p99 | **`/inflight`** — needs timings per request | **new endpoint** |
+| | images evicted, MB freed, forced, pending | `/healthz` → `stats.images_*`, `image_bytes_freed` | **exists** |
+| | requests this session, retried, refused | `/inflight` history counters | **new endpoint** |
+| IN FLIGHT | per-request lane, age, retries, throttle | `/inflight` | **new endpoint** |
+| LANES | per-lane in flight / limit, share, reservation | `/healthz` → `lanes.*` + counters | **exists** |
+| | subagent concurrency ceiling | `/healthz` → `subagent_limit` | **exists** |
+| | conversation-scoped roll-up | `/inflight`, keyed (§5) | **new endpoint** |
+| ALARMS | alarm list, ages, acknowledgments | every source, plus policy drift from `/healthz` | **exists** |
+| STACK | per-container state, health, restarts | `docker compose ps --format json` | **exists** |
+| | service-check verdict | the `service-check.json` report the launcher already writes | **exists** |
+| MODULES | whatever each module declares | `module.json` → `dashboard` (M4, §6) | new contract |
+| header | token | Kimi's own ready banner, parsed once, never re-read | **exists** |
+| | instance id, workspace, keepawake | launcher state files | **exists** |
+| banner | drain mode | the app's own mode (M20) | new, local |
+
+The proxy's `/healthz` already returns per-lane context, max input, output clamp,
+reservation, exclusivity, counter ids, engine liveness, the eviction statistics, the
+recovery snapshot, and the enforcement counters. The dashboard is less of a data
+engineering project than it looked in the design phase, and more of a rendering project.
+
+**Transport.** The proxy is not published to the host and will not be: `compose.yaml:310`
+publishes exactly one port, `127.0.0.1:5494`, and `tools/compose_hygiene.py` forbids
+binds and non-loopback publishes for reasons documented in `AGENTS.md`. The sanctioned
+host↔network path already exists for the service check — `harness_compose exec -T
+kimi-agent python3 /opt/kimi-runtime/tools/check_services.py --report /tmp/…` and then
+`cp` the report out of the container's tmpfs. The stats collector follows that
+precedent rather than inventing a channel: a short-lived in-network poller writes a
+0600 snapshot into the instance runtime directory, which the host-side dashboard reads.
+`/healthz` deliberately omits the host log directory *because the agent container can
+reach it* (`proxy/model_proxy.py:2869`), and that reasoning must not be quietly reversed
+by publishing 8080 to make a chart smoother.
+
+**`/inflight` is the one genuinely new upstream surface.** A new, authenticated,
+loopback-only, in-network endpoint on the proxy:
+
+```json
+{"requests": [{"key": {"session": "…", "turn": 41, "seq": 3},
+               "lane": "subagent", "state": "streaming",
+               "bytes": 214842, "tokens_est": 53700,
+               "started": 12.4, "first_token": 0.41,
+               "retries": 1, "rate_wait": 0.4, "permit_wait": 0.0,
+               "tokens_out": 1284, "prompt_digest": "sha256:…"}],
+ "totals": {"accepted": 1284, "retried": 12, "refused": 0},
+ "latency": {"first_token_p50": 0.4, "p95": 6.4, "p99": 12.2}}
+```
+
+It reports the requests the proxy is currently holding, which nothing does today.
+Prompt *content* stays where it already is — in the prompt log on the host mount — and
+this endpoint carries a digest, so the drill-down opens a file rather than exfiltrating
+a body across a socket. `prompt_log` already writes per-request summaries to the
+instance directory; the digest is the join key between the two.
+
+---
+
+## 5. Correlation, so a request belongs to something
+
+The operator's ruling was that a key is needed but must not be prominent. The key is
+`session / turn / sequence`, derived from the headers Kimi already sends and the
+instance identity already known, and it appears nowhere on the board except as the last
+six characters in a drill-down's header line. What it buys is the two things that were
+otherwise unanswerable: conversation-scoped eviction statistics, and the ability to say
+*which* of three lanes a waiting request is queued behind. The mapping is the
+dashboard's, not the proxy's: the proxy reports the tuple, the model groups it, and the
+UI shows a group label ("conversation 41a2") that is a rendering of a key rather than
+the key.
+
+---
+
+## 6. Module-contributed surface
+
+M4 is a contract before it is a refactor. It extends the schema-versioned manifest
+already in `docs/modules.md` and adds one optional hook beside the eight that exist.
+
+```jsonc
+// modules/comfyui/module.json
+{
+  "schema_version": 2,                  // 1 stays readable; the new key is additive
+  "label": "ComfyUI",
+  "dashboard": {
+    "card": {
+      "title_key": "module.comfyui.title",
+      "accent": "identity.module",       // a role, never a hex (M11)
+      "glyph": {"nerd": "nf-custom-comfy", "plain": "*"},
+      "rows": [
+        {"label_key": "module.comfyui.queue",  "from": "queue"},
+        {"label_key": "module.comfyui.backend","from": "backend"}
+      ]
+    },
+    "sources": [{"id": "status", "hook": "module_dashboard", "interval_s": 2.0}],
+    "actions": [{"id": "restart", "label_key": "module.comfyui.restart",
+                 "confirm_key": "module.comfyui.restart.confirm",
+                 "hook": "module_dashboard_action"}]
+  }
+}
+```
+
+```bash
+module_dashboard() {           # print exactly one JSON object to stdout; read-only
+  …                            # keys are the `from` names above, plus "state"
+}
+module_dashboard_action() {    # $1 = action id; a confirmation happened already
+  [[ "$1" == restart ]] || return 2
+  …
+}
+```
+
+Five rules, each traceable to a manifesto principle, and each one a thing the core must
+enforce rather than hope for:
+
+- **Labels come from the module, strings from the harness.** `title_key` is a key into
+  the interface's own string table because M16's phrasing ladders must be able to
+  shorten a module's row labels too, and a module that ships a sentence the core cannot
+  abbreviate breaks the 80-column floor. Modules already cannot inject control
+  characters into labels (`docs/modules.md`), and that check extends to the whole
+  payload.
+- **A module may not paint.** The core renders a module's rows with the core's widgets.
+  This is the Radix split, and it is the only way M13's parity guarantee scales: a
+  module that draws its own braille chart has to draw the plain-tier version too, and
+  nobody will.
+- **An accent is a role.** Two modules cannot both get CAPACITY's blue, because the
+  identity palette is dealt by the registry in registration order and is finite.
+- **`state` is mandatory and drives the STACK card too.** A module that reports
+  `failed` appears in the service summary and can raise an alarm without knowing what
+  an alarm is.
+- **No action without a declaration, no declaration without a confirmation.** The
+  ComfyUI restart ruling — hard restart, confirm first, *"Restarting ComfyUI will
+  terminate any jobs in progress. Are you sure?"* — is expressed as `confirm_key` and
+  enforced by `app/overlay.py`, so a module that forgets to be careful is still
+  careful. The operator's ruling that ComfyUI owns its own resource accounting is
+  honoured by the same token: the core shows what `module_dashboard` reports and
+  invents nothing.
+
+`d_module` becomes the first consumer, and ComfyUI becomes its test case:
+the core must render a card for a module that has no code in this repository at all,
+which is check `foreign module` in §9's registry test. Until a second module exists the
+contract is exercised by that fixture, and no more of ComfyUI's specifics migrate into
+core than the schema requires.
+
+---
+
+## 7. Performance budget
+
+Baseline, measured on this repository at the approved 160×48 shape (commands in §7.2):
+
+| Measurement | Value |
+| --- | --- |
+| full immediate rebuild | **48.2 ms/frame** |
+| …of which the seven cards, into one shared canvas | **40 ms (≈85%)** |
+| …of which `Canvas(160,48)` allocation | 1.2 ms |
+| …of which header, banner, ticker, footer | ~6.8 ms by subtraction |
+| text-metric share of the whole frame (`is_wide` + `run_width`) | **23.3 ms (47.6%)** |
+| per-card draw, one shared canvas (cheapest → dearest of 7) | 2.4 · 2.5 · 4.2 · 5.4 · 6.5 · 8.8 · 9.4 ms |
+| a full-grid background rect, for contrast | 11.4 ms — and the board does **not** pay this, because allocation sets the page void and each card fills only its own interior |
+| `ansi.paint`, full frame, no previous buffer | 8.4 ms → **54,934 bytes** |
+| `ansi.paint`, one cell actually changed | 4.2 ms → **390 bytes** |
+| scaling | 80×24 → 12.5 ms · 160×48 → 49 ms · 320×96 → 129 ms (≈5 µs/cell) |
+| distinct (fg, bg) pairs / distinct values in a frame | 86 / 56 |
+
+The frame decomposes honestly: **the seven cards are four fifths or more of it, and in
+steady state most of them had nothing to repaint.** The 23.3 ms of text metrics lives
+*inside* that repaint rather than beside it, so the two savings overlap and are not
+added — which is why the targets below are stated per path. Repeated runs of §7.2 on one
+machine spread the frame across 45.7–49.0 ms (±4%), so floors are set with that slack in
+them and a CI assertion is written against a *cell count*, never against one number.
+
+Two of these are the design. **390 bytes** is what the board already transmits when one
+cell changes, because the diff at `app.py:149` is live and correct — the emission half of
+M9 is done. **40 ms** is what it costs to discover that, paid whether anything changed
+or not: the problem is construction, not transmission. That is why §3.4 abandons
+immediate-mode rebuild, and why nothing has to be invented to replace the diff.
+
+Targets, all asserted in CI (§9), expressed against cell counts rather than wall-clock
+so a loaded runner cannot fail them for unrelated reasons:
+
+| Budget | Target | Basis |
+| --- | --- | --- |
+| Text metrics per frame | **< 0.3 ms** | memoised `run_width` + a 64 KiB class table: 23.3 ms of the frame measured away (17.4 + 6.0), and 1.1 → 0.1 ms on the isolated hot loop, 8.2× |
+| Static *full* rebuild, 160×48 | **< 30 ms** after step 2, **< 20 ms** goal | the metrics fix is measured landing it at 25.7 ms; a true full rebuild cannot go below the cards plus the background, so anything lower is a claim about *partial* rebuilds and belongs in the next row |
+| Steady-state repaint, one card dirty | **< 6 ms**, goal **< 3 ms** | that card's measured draw is 2.4–9.4 ms, and the metrics fix removes up to 47.6% from inside it; reaching the goal needs step 4a's sub-region invalidation *within* the card, which is precisely the work worth doing once |
+| Bytes per steady-state frame | **< 2 KiB** | measured 390 bytes for a one-cell change; a lane row changing is a few hundred more |
+| Resize repaint | **< 40 ms, budget 100 ms** | full rebuild is correct here (M22's rule for any structural change) and a drag-resize coalesces to one paint per frame |
+| Idle session | **0 paints** | M5: no source changes, no message, no frame. The current `IDLE_REPAINT` is what this target deletes |
+| Conformance suite, both tiers | **< 60 s** | measured baseline 7 m 26 s for the two `--check` runs; a check slower than a coffee is a check that gets skipped, which makes it M24's problem as much as M9's |
+| Steady-state RSS | **< 40 MB** | two 7,680-cell grids plus seven retained card surfaces plus ring buffers; a dashboard that outruns the thing it observes is not a dashboard |
+| CPU while idle | **< 0.5 %** of one core | the operator's machine is doing inference |
+
+Read that table as a warning about ordering: **the metrics fix is nearly free and worth
+47%, and everything after it comes from not painting the six cards that did not change.**
+No amount of micro-optimisation substitutes for that, which is why step 2 and step 4a are
+separate steps rather than one performance phase.
+
+The same ~48 ms is paid twice more, in currencies that are easier to ignore and worse to
+live with. `spec.py`'s `resize_ladder` paints **7,424 canvases** — two tiers × 29 heights
+× 32 widths × drain × alarms — and both tiers' `--check` runs measured **7 minutes 26
+seconds** wall clock together, about 3.7 minutes each (that batch, plus 54.6 s for the 21
+unit tests, was the whole 504.8 s). Which is exactly what it means for a conformance suite
+to be too slow to run before committing: a check nobody runs is a check that does not
+exist (M24). And `--snapshot`, the single-frame path an operator reaches for when a
+picture looks wrong in front of them, pays 48 ms of rebuild plus 8.4 ms of emission to
+print one static grid. Step 2's acceptance therefore covers the suite as well as the
+frame: **`--check` for both tiers completes in under 60 seconds at unchanged coverage**,
+which the metrics fix gets most of the way there alone.
+
+### 7.1 The metric fix, specifically
+
+`is_wide` walks 61 tuples comparing `start <= cp <= end`, 484,380 times per frame,
+because the UCD work traded scan cost for version independence. Both are keepable:
+build a `bytearray(0x11000)` of width classes once at import from the same table, and
+index it. Verified equivalent here across ASCII, box-drawing, quadrant blocks,
+Private Use, CJK and fullwidth — `table agrees with linear scan: True` — at 0.27 µs
+against 2.23 µs. Then memoise `run_width` on the string: the same 200 label strings are
+measured hundreds of times per frame, and a dict hit is not a 51-range scan. Neither
+change alters a painted pixel, which is what makes it step 4a rather than a phase.
+
+### 7.2 Reproducing every number in this document
+
+```bash
+python3 - <<'PY'
+import time, sys; sys.path.insert(0, "dashboard")
+import board, canvas, ansi
+G, W, H, n = canvas.NF_G, 160, 48, 30
+cards, _, _ = board.plan(W, H)
+
+def bench(fn, n=n):
+    fn(); t = time.perf_counter()
+    for _ in range(n): fn()
+    return (time.perf_counter() - t) / n * 1000
+
+cv = board.draw_board(W, H, G)
+print(f"full rebuild            {bench(lambda: board.draw_board(W, H, G)):6.2f} ms")
+c = canvas.Canvas(W, H, base=canvas.VOID)
+print(f"seven cards, shared     {bench(lambda: [board.DRAW[k](c, x, y, w, h, G) for k, x, y, w, h in cards]):6.2f} ms")
+print(f"canvas allocation       {bench(lambda: canvas.Canvas(W, H, base=canvas.VOID)):6.2f} ms")
+print(f"ansi.paint, no previous {bench(lambda: ansi.paint(cv)):6.2f} ms, {len(ansi.paint(cv)):,} bytes")
+for (k, x, y, w, h) in cards:
+    print(f"  {k:<11} {w}x{h}  {bench(lambda: board.DRAW[k](c, x, y, w, h, G)):6.2f} ms")
+print("fg/bg pairs:", len({(a, b) for r in cv.g for _, a, b in r}),
+      "values:", len({v for r in cv.g for c2 in r for v in c2[1:] if v}))
+PY
+```
+
+For the metrics A/B, patch the two functions and re-run the first line — this is what
+turns a claim into a delta:
+
+```python
+table = bytearray(0x11000)
+for s, e in canvas.WIDE_BMP:
+    for cp in range(s, e + 1): table[cp] = 2
+canvas.is_wide = lambda ch: ord(ch) < 0x11000 and table[ord(ch)] == 2      # -> ~31 ms
+cache = {}
+def rw(s, ambiguous=1):
+    if (s, ambiguous) not in cache:
+        cache[(s, ambiguous)] = sum(canvas.cell_width(x, ambiguous) for x in s)
+    return cache[(s, ambiguous)]
+canvas.run_width = rw                                                      # -> ~25 ms
+```
+
+Do not read a profiler for this. `cProfile` reported `is_wide` as 54% of frame time
+where the A/B measurement says 35%, because profiling overhead on half a million
+micro-calls dominates the calls themselves — which is M24's rule applied to my own
+earlier numbers, and the reason §7 quotes A/B deltas instead of profiles.
+
+---
+
+## 8. Conversion plan
+
+Seven steps, each independently shippable, each ending with the board painting the
+approved picture. Nothing in any step changes what the operator sees, because the
+approved picture is the regression test for all of them. Steps 1–5 are the mockup
+becoming a prototype; 6–7 are the prototype becoming the product.
+
+### Step 0 — Freeze the spec (capture only, nothing to change)
+
+`dashboard/` is untracked, so the first act is committing it: the mockup becomes a named
+revision, and its hash is recorded in `tools/ui/audit/golden.py` so every later grid diff
+is against a specific picture rather than against "whatever it looked like last week".
+Then capture golden grids from what `spec.py` already enumerates — `SHAPES`'s seven
+approved entries (232×58 ultrawide, 160×48, 160×48 drain, 128×38 laptop, 104×30 small,
+86×62 portrait, 80×24 support floor) × both tiers × both alarm states, which is the
+28-canvas set `frames()` already paints, plus the `resize_ladder` sweep of 2–240 columns
+against 6–64 rows as the property test that no single golden can be.
+**Acceptance: 28 golden grids written and byte-stable across two runs.**
+
+### Step 1 — Split `canvas.py` by layer, change no behaviour
+
+Cut the 1,260-line file along the seam already visible in its own symbol list:
+`glyph/width.py` (`is_wide`, `cell_width`, `run_width`, `_plain_run`), `glyph/tier.py`
+(`NF_G`, `PLAIN_G`, `check_tier`, `same_roles`, `distinct_glyphs`, `assert_single_cells`),
+`chroma/math.py` (`rgb`, `hexs`, `mix`, `alpha`, `contrast`, `best_on`, `data_fill`,
+`pressure`, `budget_ink`), `flow/scale.py` (`nice_step`, `axis_scale`, `nice_max`,
+`resample`, `percentile`), `grid/canvas.py` (`Canvas` and its 20 methods), `widget/*`
+(`card`, `meter`, `row_band`, `meter_group`, `area_chart`, `halfblock_pair`,
+`figlet_number`, `smblock_width`, `status_mark`, `calm_frame`), and
+`tools/ui/audit/` (`legibility_audit`, `calm_audit`, `even_widths`, `cells`, `cells_fit`).
+
+`grid/canvas.py` also absorbs `cells.py`'s `BRIDGE` coalescing so there is one emitter.
+**Acceptance: golden grids byte-identical; the 19 checks unchanged and passing; ruff
+clean; `import dashboard.canvas` raises `ModuleNotFoundError`.**
+
+### Step 2 — Fix the metrics, then close the budget
+
+§7.1. Land the measurement harness alongside it so the numbers are CI's, not mine.
+**Acceptance: static full rebuild < 30 ms as the committed floor, with the measured
+landing point around 25.7 ms recorded (§7); text metrics < 0.3 ms; `--check` for both
+tiers under 60 seconds at unchanged coverage (measured baseline: 7 m 26 s); byte-identical grids; `budget.py` committed and failing
+when any floor is broken.** The sub-10 ms figures belong to step 4a's retained surfaces
+and must not be asserted here, because the metrics fix cannot reach them — and a floor
+nobody can meet is a floor that gets deleted under pressure.
+
+### Step 3 — `chroma/theme.py`: tokens as tiers, guarantees as code
+
+Build the three-tier table from the 21 declared values; move `TAB_INK`, `data_fill`,
+the 1.10 groove floor, the 1.25 plot floor and the contrast ratios into `resolve()`;
+delete every hex below the theme layer, including `board.py`'s `"#f7768e"`.
+**Acceptance: `grep -rn '#[0-9a-f]\{6\}' tools/ui/widget/ tools/ui/flow/` empty; the
+contrast table passes at truecolor *and* ANSI-16; deliberately making a role
+unreadable raises at resolve time, not a bad pixel at paint time (M11, M24).**
+
+### Step 4 — The component contract, and the painters become cards
+
+Define `Widget`/`StatefulWidget`/`Props`; wrap the seven approved cards as `Card`
+compositions of `Panel` + `Readout`/`Meter`/`Chart`/`Columns`/`Text`; **delete the eight
+fixture globals** so `d_capacity` receives `CapacityProps` and `d_requests` receives
+`RequestProps`; move the phrasing ladders into `Columns` declarations. Step 4a is the
+retained-surface/damage work from §3.4, because the contract is what makes it possible
+to know which surface to invalidate. **Acceptance: the painters take no argument that is
+not `area`, `surface`, or a props value; a unit test constructs two `RequestProps` with
+different `BarMode` values in the same process and both paint correctly, which is
+impossible today; golden grids identical; one-card-dirty repaint < 6 ms, goal < 3 ms.**
+
+### Step 5 — Registry, model, and the end of ambient everything
+
+`app/registry.py` holds cards, widgets, actions and bindings; `d_module` is deleted and
+`module_dashboard.py` renders whatever §6 declared; `model/dashboard.py` replaces the
+fixtures; `source/*` gains the clock. The board's data is now a `DashboardModel`
+instance, and the prototype's fixtures become `showcase/model()` returning one.
+**Acceptance: a fixture module that core has never heard of produces a card and a
+working action; removing it from the registry removes the card with no other edit;
+`grep -n "comfyui" tools/ui/` hits only test fixtures.**
+
+### Step 6 — The loop: keys, focus, overlays, modes
+
+`shell/keys.py`'s `Binding` table becomes the board's keymap, and the footer legend is
+generated from it (M18). This is subtler than deleting a constant, because `board.py`'s
+`KEYS` is already a four-rung degradation ladder — nine entries, then seven, then
+`[?] keys [x] stop idle [q] quit`, then just `[?]` and `[q]` — which is M16 done correctly
+and is worth preserving as behaviour. What is missing is the other half: those strings are
+the *only* statement of what a key does, so nothing dispatches on them, and a legend row
+can advertise a key with no handler behind it. Under M18 the ladder is a list of
+`Binding`s and the legend is rendered from whatever fits, which keeps the degradation and
+removes the ability to lie. Add `app/loop.py` (messages in, one paint out),
+`app/focus.py`, and `app/overlay.py` — where M21 becomes real: an arriving alarm raises
+its card in its fixed place, and if the operator is inside a drill-down it waits there as
+a count rather than opening over the top of them — plus M20's mode display. This is the
+step where `q`, `[x]` drain, `[k]` awake, `[c]` restart, `[r]` requests, `[s]` stack,
+`[e]` events and `[a]` alarms stop being prose in a tuple and become bindings with
+descriptions, `when` guards, and a legend that cannot lie. **Acceptance: every
+legend row is produced by a binding lookup test; a binding added to the table appears in
+the legend without a second edit; drain mode's banner, read-only suppression, and
+acknowledge-on-keypress all exist; the `IDLE_REPAINT` constant is gone and an idle
+session paints zero times.**
+
+### Step 7 — Live data, and the launch flow moves onto the engine
+
+Wire `source/proxy.py` (with `/inflight` in the proxy), `source/compose.py`,
+`source/modules.py`; then rebuild `tools/tui/menu.py`, `forest.py`, `input.py`,
+`paths.py` and `workspaces.py` as `tools/ui/step/*` on the same loop, and delete
+`tools/tui/`. **Acceptance: the launch flow and the dashboard are one process holding one
+alt screen, the setup steps render at 80×24 and 320×96, the tier setting is applied to
+the *next* launch as designed (it is persistent, so a first-run operator sees the plain
+register and every later one sees what they chose), and the whole of `tools/tui/` is
+gone.** Until this step the two engines coexist; that is the phase with the most risk of
+re-divergence (M2's point about seams), and the mitigation is that step 7 is one step,
+not a standing arrangement.
+
+---
+
+## 9. Conformance, continued
+
+All 19 checks survive the conversion and each is re-expressed against the contract
+rather than against `board.py`. Three of them are the reason the rest can be trusted:
+`card frames` (proved falsifiable — delete a corner, get 36 problems), `calm holds
+space` (proved — remove the artwork, get 24), and `tier parity` (proved — recolour one
+tier's corner, watch it fail). `spec.py:325` reads `BAR_MODE` from a star-import, so a
+check that depends on ambient configuration is corrected as part of step 4: the check
+receives the props like everything else.
+
+New checks the contract makes possible and the mockup cannot do today: `budget` (§7's
+floors), `resize stability` (two paints of the same model at the same size, assert the
+card rectangles are identical — M8 as a test), `idle zero paints` (M5), `no module
+painting` (a module payload with a control character or a colour literal is rejected),
+`legend is keymap` (M18), `ambiguous wide` (the whole size ladder re-planned with
+`ambiguous=2` — M14's unexercised parameter), and `foreign module` (M4's fixture).
+
+---
+
+## 10. Open questions
+
+Recorded rather than answered, because each needs the operator rather than an argument.
+
+1. **Colour tier.** The ruling was full truecolor for the dashboard; `caps.py` defaults
+   the launch flow to ANSI-16 with a stated reason about inherited contrast. One
+   terminal, two surfaces. Recommendation: keep the derivation-by-guarantee theme, run
+   truecolor when the terminal claims it *and* the derived table passes, and let
+   ANSI-16 be a real reduced theme rather than a re-mapping — which is only cheap once
+   step 3 exists.
+2. **`/inflight`'s authentication.** `/healthz` is unauthenticated and reachable from
+   the agent container today. The new endpoint carries per-request byte counts and
+   prompt digests. Recommendation: the session credential the proxy already mounts, and
+   the collector authenticates as the operator's own client, not the agent's.
+3. **Focus rings on a glanceable board.** The operator was unconvinced tabbing is the
+   right interaction mode. Recommendation: no visible ring at all on the board, with
+   `[r]`-style jumps as the primary verbs and focus materialising only inside an opened
+   drill-down, where there is genuinely a list to move through. That keeps M19 honest
+   without spending a column on chrome nobody wanted.
+4. **Does the launch flow keep its 80×24 floor?** It has never had one; the dashboard
+   does. Raising the launcher to the same floor is a behaviour change for someone on a
+   small terminal, and step 7 is where the two become one question.
+5. **Where the golden grids live.** In-repository compressed fixtures are ~a few hundred
+   KB and are honest; regenerating them from a frozen step 0 commit is cheaper and
+   depends on git history being available in CI, which it may not be.
+
+---
+
+## 11. What this document is not
+
+It is not a schedule, and it does not contain an estimate of how long any step takes.
+The steps are ordered by dependency and by risk, and each ends with the board painting
+the approved picture; that is the whole of the sequencing logic. It does not specify the
+drill-down screens' content beyond what the approved board already implies, nor the
+Settings panel's schema, nor the timeline strip's rendering — those are the design
+phase's remaining work and this document's §3.1 and §6 are what they will land on.
