@@ -43,6 +43,12 @@ def frames():
     The calm state is a shape the board takes, not a colour it wears: the `--quiet`
     frame leak was invisible for a whole conversion pass because every check here drew
     the alarmed board and nothing else.
+
+    Repainted on every call, deliberately. Sharing one cached list would save about 5s
+    of a 91s run, and it turned out to be the wrong trade twice over: the boards are
+    mutable, and the falsifiability suite paints sabotaged ones on purpose, so a cache
+    hands a poisoned board to whichever check runs next. A small win bought with shared
+    mutable state is not a win (M1, M24).
     """
     out = []
     for tier, g in (("nerd", NF_G), ("plain", PLAIN_G)):
@@ -59,8 +65,8 @@ def frame_states():
     for label, _note, W, H, dr in SHAPES:
         for quiet in (False, True):
             for tier, g in (("nerd", NF_G), ("plain", PLAIN_G)):
-                yield f"{tier} {label}{'' if not quiet else ' calm'}", W, H, dr, \
-                    draw_board(W, H, g, draining=dr, quiet=quiet)
+                name = f"{tier} {label}{'' if not quiet else ' calm'}"
+                yield name, W, H, dr, draw_board(W, H, g, draining=dr, quiet=quiet)
 
 
 def resize_ladder(rows_step=2, cols_step=7):

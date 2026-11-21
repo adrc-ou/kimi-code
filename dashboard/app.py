@@ -189,13 +189,17 @@ def main(argv=None):
     ap.add_argument("--drain", action="store_true", help="show the stop-when-finished banner")
     ap.add_argument("--quiet", action="store_true", help="no active alarms (the calm card)")
     ap.add_argument("--check", action="store_true",
-                    help="run the board's conformance checks and exit (no terminal needed)")
+                    help="run the board's conformance checks and exit (no terminal "
+                         "needed; covers BOTH registers, so --tier is ignored)")
     ap.add_argument("--snapshot", metavar="COLSxROWS",
                     help="print one frame at this size and exit (no terminal needed)")
     ap.add_argument("--format", choices=("text", "ansi", "json"), default="text")
     args = ap.parse_args(argv)
 
     if args.check:
+        # Deliberately tier-independent, and `--tier` is ignored here on purpose: spec.check()
+        # paints both glyph registers itself, so running this once per register computes the
+        # identical nineteen checks twice over.
         import spec
         return spec.report()
 

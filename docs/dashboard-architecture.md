@@ -604,12 +604,12 @@ so a loaded runner cannot fail them for unrelated reasons:
 | Budget | Target | Basis |
 | --- | --- | --- |
 | Text metrics per frame | **< 0.3 ms** | memoised `run_width` + a 64 KiB class table: 23.3 ms of the frame measured away (17.4 + 6.0), and 1.1 → 0.1 ms on the isolated hot loop, 8.2× |
-| Static *full* rebuild, 160×48 | **< 30 ms** after step 2, **< 20 ms** goal | the metrics fix is measured landing it at 25.7 ms; a true full rebuild cannot go below the cards plus the background, so anything lower is a claim about *partial* rebuilds and belongs in the next row |
+| Static *full* rebuild, 160×48 | **< 30 ms** after step 2, **< 20 ms** goal | **met: 23.1 ms measured after step 2 landed** (was 45.7–49.0), with the 28 golden grids byte-identical and `run_width` hitting 7,863 times per 15 frames against 281 misses |
 | Steady-state repaint, one card dirty | **< 6 ms**, goal **< 3 ms** | that card's measured draw is 2.4–9.4 ms, and the metrics fix removes up to 47.6% from inside it; reaching the goal needs step 4a's sub-region invalidation *within* the card, which is precisely the work worth doing once |
 | Bytes per steady-state frame | **< 2 KiB** | measured 390 bytes for a one-cell change; a lane row changing is a few hundred more |
 | Resize repaint | **< 40 ms, budget 100 ms** | full rebuild is correct here (M22's rule for any structural change) and a drag-resize coalesces to one paint per frame |
 | Idle session | **0 paints** | M5: no source changes, no message, no frame. The current `IDLE_REPAINT` is what this target deletes |
-| Conformance suite, both tiers | **< 60 s** | measured baseline 7 m 26 s for the two `--check` runs; a check slower than a coffee is a check that gets skipped, which makes it M24's problem as much as M9's |
+| Conformance suite, both registers | **< 60 s**, **not yet met: 91 s** | the "7 m 26 s baseline" was measured wrong; see the correction after this table |
 | Steady-state RSS | **< 40 MB** | two 7,680-cell grids plus seven retained card surfaces plus ring buffers; a dashboard that outruns the thing it observes is not a dashboard |
 | CPU while idle | **< 0.5 %** of one core | the operator's machine is doing inference |
 
@@ -629,6 +629,31 @@ picture looks wrong in front of them, pays 48 ms of rebuild plus 8.4 ms of emiss
 print one static grid. Step 2's acceptance therefore covers the suite as well as the
 frame: **`--check` for both tiers completes in under 60 seconds at unchanged coverage**,
 which the metrics fix gets most of the way there alone.
+
+#### Correction after step 2: the published baseline was double the real work
+
+`--check` takes a `--tier` flag and then ignores it: `spec.check()` paints both glyph registers
+itself, so running it once per tier computed the identical 19 checks twice. The "7 m 26 s for both
+tiers" figure above is therefore **225 s of unique work done twice**, not 450 s of work. The
+corrected comparison is 225 s → 91 s for a single run that still covers both registers.
+
+Step 2 still missed `< 60 s`, recorded here rather than redefined after the fact. The remainder is
+structural: `resize_ladder` paints 7,424 boards and that is most of the 91 s. Two levers exist, both
+with a price --
+
+- sampling the ladder more coarsely, which its own docstring argues still covers every band-height
+  transition, but which is a genuine reduction in swept area; and
+- parallelising the sweep, which keeps every board but adds a process pool to a suite whose current
+  defining property is that it is one plain dependency-free script (M27).
+
+What does *not* help is step 4a: a freshly allocated canvas at a new size has no unchanged card to
+skip. That number only becomes operator-visible in step 6, where it stops being a test-suite cost.
+
+An attempt to remove the smaller duplication -- eight checks each repainting the same 28 approved
+frames -- was implemented, measured at roughly 5 s of the 91, and **reverted**. The boards are
+mutable and the falsifiability suite sabotages them deliberately, so a shared cache hands a poisoned
+frame to whichever check runs next: it broke three tests, two of them by *passing when they should
+have failed*. A 5% win bought with shared mutable state is not a win (M1, M24).
 
 ### 7.1 The metric fix, specifically
 

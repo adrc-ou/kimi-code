@@ -3,32 +3,45 @@
 Every derived colour in the interface is produced here from a tier-1 reference value, which is
 what lets step 3 resolve the whole system once at startup instead of recomputing the same mix
 every frame. That recomputation is a measured cost, not a stylistic one (M9).
+
+Every function here is pure and its domain is a few hundred values -- a palette, not a continuum --
+so each is bounded-memoised. That is not the same as the caches in `ui.glyph.width`: those exist
+because the same string is measured hundreds of times per frame, while these exist because a
+`mix()` is two hex parses and a format, and the frame asked 18 times for one constant blend of two
+constant colours. Both are bounded, because a dashboard paints values that never repeat (M9, M10).
 """
 
 from __future__ import annotations
 
+import functools
+
 from ui.chroma.tokens import ACC, AMB, ORG, RED, VOID
 
 
+@functools.lru_cache(maxsize=4096)
 def rgb(h):
     h = h.lstrip("#")
     return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
 
 
+@functools.lru_cache(maxsize=4096)
 def hexs(c):
     r, g, b = c
     return f"#{r:02x}{g:02x}{b:02x}"
 
 
+@functools.lru_cache(maxsize=8192)
 def mix(a, b, t):
     ca, cb = rgb(a), rgb(b)
     return hexs(tuple(round(ca[i] + (cb[i] - ca[i]) * t) for i in range(3)))
 
 
+@functools.lru_cache(maxsize=8192)
 def alpha(c, bg=VOID, t=1.0):
     return mix(bg, c, t)
 
 
+@functools.lru_cache(maxsize=2048)
 def pressure(t):
     """Hue encodes pressure: mint when roomy, amber near the limit, red at it."""
     t = max(0.0, min(1.0, t))
@@ -38,6 +51,7 @@ def pressure(t):
     return RED
 
 
+@functools.lru_cache(maxsize=1024)
 def budget_ink(frac):
     """A capacity readout is calm until it is nearly gone, then it is not.
 
@@ -52,6 +66,7 @@ def budget_ink(frac):
     return ACC
 
 
+@functools.lru_cache(maxsize=8192)
 def contrast(a, b):
     """WCAG-ish luminance ratio between two hex colours."""
     def lin(c):
@@ -64,6 +79,7 @@ def contrast(a, b):
     return (max(la, lb) + .05) / (min(la, lb) + .05)
 
 
+@functools.lru_cache(maxsize=4096)
 def data_fill(colour, ground, want=3.2):
     """Blend a series colour into its plot ground to a fixed weight.
 
@@ -82,6 +98,7 @@ def data_fill(colour, ground, want=3.2):
     return mix(ground, colour, (lo + hi) / 2)
 
 
+@functools.lru_cache(maxsize=2048)
 def best_on(bg, cands):
     """The candidate ink with the most separation from whatever is underneath."""
     return max(cands, key=lambda c: contrast(c, bg or VOID))
