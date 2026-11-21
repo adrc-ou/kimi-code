@@ -93,7 +93,7 @@ def spec() -> Any:
     raise RuntimeError(f"no board implementation importable from {_SPECS}")
 
 
-def _encode_grid(cv: Any) -> dict[str, Any]:
+def encode_grid(cv: Any) -> dict[str, Any]:
     """A grid as characters plus interned colour pairs.
 
     Interning is worth the two extra lines: ``fingerprint()`` hands back the same few dozen
@@ -125,7 +125,7 @@ def capture() -> dict[str, Any]:
     driver = spec()
     frames = {}
     for label, _W, _H, _dr, cv in driver.frames():
-        frames[label] = _encode_grid(cv)
+        frames[label] = encode_grid(cv)
     return {
         "protocol": PROTOCOL_VERSION,
         "approved_commit": APPROVED_COMMIT,
@@ -169,6 +169,16 @@ def decode(frame: dict[str, Any]) -> list[list[tuple[str, str, str]]]:
         rows.append([(char, *palette[index].split("|", 1))
                      for char, index in zip(text, attr, strict=False)])
     return rows
+
+
+def picture_of(cv):
+    """A freshly painted canvas as resolved rows, the same form the stored grids decode to.
+
+    Tests that want to compare two boards they just drew need this, and going through
+    ``decode(encode(cv))`` rather than reading the grid directly means they compare exactly what the
+    golden comparison compares -- so a test cannot pass on a representation the gate does not use.
+    """
+    return decode(encode_grid(cv))
 
 
 def describe(stored: dict[str, Any], actual: dict[str, Any]) -> str:

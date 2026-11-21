@@ -17,6 +17,7 @@ from __future__ import annotations
 import math
 import pathlib
 import sys
+from dataclasses import dataclass
 
 # Transitional, and deleted when step 1 finishes. The colour and character truth this board
 # paints with now lives in ``tools/ui``, and this tree is entered by running ``app.py`` from
@@ -137,6 +138,55 @@ CALM_INK = GRN           # the colour of a calm mark: state, not the card's iden
 LANES = [("primary", "0", "0", "262,144", "0.0%", 16),
          ("long", "2", "2", "965,536", "27.9%", 16),
          ("subagent", "5", "3", "66,500 ea", "33.2%", 16)]
+
+# ----------------------------------------------------------------------- props --
+
+@dataclass(frozen=True)
+class BoardProps:
+    """Everything the painters draw, handed to them by the caller instead of reached for.
+
+    M1's claim is that a frame is a pure function of state. Until now the painters read ten
+    module-level fixtures to find out what to draw, which is why the suite could only exercise a
+    widget by mutating a global, and why `d_capacity` and `d_alarms` -- whose inputs are bound as
+    *default arguments* -- have exactly one legal state apiece and cannot be tested against another.
+
+    Frozen, and holding values rather than names, so a painter cannot reach back through it to the
+    fixture that produced it.
+    """
+
+    capacity_frac: float
+    rate_series: tuple
+    token_series: tuple
+    time_marks: tuple
+    chart_reserve: int
+    requests: tuple
+    bar_mode: str
+    bar_cols: dict
+    lanes: tuple
+    alarms: tuple
+    calm_art: str
+    calm_quiet: str
+    calm_ink: str
+
+
+def props_from_fixtures() -> BoardProps:
+    """Lift the static mock data into a props value. Step 5 replaces this with the real model."""
+    return BoardProps(
+        capacity_frac=CAP_FRAC,
+        rate_series=tuple(RATE_SERIES),
+        token_series=tuple(TOK_SERIES),
+        time_marks=tuple(TIME_MARKS),
+        chart_reserve=CHART_RESERVE,
+        requests=tuple(REQUESTS),
+        bar_mode=BAR_MODE,
+        bar_cols=dict(BAR_COLS),
+        lanes=tuple(LANES),
+        alarms=tuple(ALARMS_NOW),
+        calm_art=CALM_ART,
+        calm_quiet=CALM_QUIET,
+        calm_ink=CALM_INK,
+    )
+
 
 # --------------------------------------------------------------------- layout --
 
@@ -267,7 +317,9 @@ def plan(W, H, draining=False):
 
 # ---------------------------------------------------------------------- cards --
 
-def d_capacity(cv, x, y, w, h, g, frac=CAP_FRAC):
+def d_capacity(cv, x, y, w, h, g, p):
+    frac, RATE_SERIES, TIME_MARKS, CHART_RESERVE = (
+        p.capacity_frac, p.rate_series, p.time_marks, p.chart_reserve)
     ix, iy, iw, ih = card(cv, x, y, w, h, g, title=f"{g['gauge']} CAPACITY", accent=ACC)
     last = y + h - 2
     pct = f"{frac * 100:.1f}%"
@@ -362,7 +414,9 @@ def _pack(iw, options):
     return got or None
 
 
-def d_throughput(cv, x, y, w, h, g):
+def d_throughput(cv, x, y, w, h, g, p):
+    TOK_SERIES, TIME_MARKS, CHART_RESERVE = (
+        p.token_series, p.time_marks, p.chart_reserve)
     ix, iy, iw, ih = card(cv, x, y, w, h, g, title=f"{g['chart']} THROUGHPUT", accent=CYA)
     last = y + h - 2
     # Four lines, not five: every note row is a row taken from the plot, and a
@@ -493,7 +547,8 @@ def layout_columns(iw, cols, gap=1):
     return out
 
 
-def d_requests(cv, x, y, w, h, g):
+def d_requests(cv, x, y, w, h, g, p):
+    REQUESTS, BAR_MODE, BAR_COLS = p.requests, p.bar_mode, p.bar_cols
     total = len(REQUESTS)
     ix, iy, iw, ih = card(cv, x, y, w, h, g,
                           title=f"{g['req']} IN FLIGHT" +
@@ -572,7 +627,8 @@ def d_requests(cv, x, y, w, h, g):
     return dict(rows=shown)
 
 
-def d_lanes(cv, x, y, w, h, g):
+def d_lanes(cv, x, y, w, h, g, p):
+    LANES = p.lanes
     ix, iy, iw, ih = card(cv, x, y, w, h, g, title=f"{g['lanes']} LANES", accent=VIO)
     last = y + h - 2
     wide = iw >= 42
@@ -625,8 +681,9 @@ def d_lanes(cv, x, y, w, h, g):
     cv.pop()
 
 
-def d_alarms(cv, x, y, w, h, g, art=CALM_ART, alarms=None):
+def d_alarms(cv, x, y, w, h, g, p, *, alarms=None):
     """The problems card. An empty list holds its space and marks it, below."""
+    art, ALARMS_NOW = p.calm_art, p.alarms
     items = list(ALARMS_NOW if alarms is None else alarms)
     # The accent and the title mark are the card's address: a widget that changes
     # colour with its own content is a widget you have to look for instead of one
@@ -641,19 +698,20 @@ def d_alarms(cv, x, y, w, h, g, art=CALM_ART, alarms=None):
     # was responsible, and a leaked bound clips every card drawn after it.
     try:
         if not items:
-            return calm_mark(cv, ix, iy, iw, last, art, g)
+            return calm_mark(cv, ix, iy, iw, last, art, g, p)
         return alarms_list(cv, ix, iy, iw, last, g, items)
     finally:
         cv.pop()
 
 
-def calm_mark(cv, ix, iy, iw, last, art, g):
+def calm_mark(cv, ix, iy, iw, last, art, g, p):
     """Nothing is wrong, and that is worth more than an empty box.
 
     The card stays in place whether or not it has alarms, so an arriving alarm never
     shifts the board sideways; the mark is centred in the space the list would have
     used, with how long things have been quiet under it.
     """
+    CALM_INK, CALM_QUIET = p.calm_ink, p.calm_quiet
     rows = calm_frame(art, g)
     spec = CALM[art]
     cap = longest(max(8, iw), spec["caption"], "all clear")
@@ -755,7 +813,7 @@ def alarms_list(cv, ix, iy, iw, last, g, items):
     return dict(rows=shown)
 
 
-def d_stack(cv, x, y, w, h, g):
+def d_stack(cv, x, y, w, h, g, p):
     ix, iy, iw, ih = card(cv, x, y, w, h, g, title=f"{g['stack']} STACK", accent=GRN)
     names = ["kimi-agent", "model-proxy", "searxng", "search-adapter",
              "searxng-init", "state-init"]
@@ -800,7 +858,7 @@ def d_stack(cv, x, y, w, h, g):
     cv.pop()
 
 
-def d_module(cv, x, y, w, h, g):
+def d_module(cv, x, y, w, h, g, p):
     ix, iy, iw, ih = card(cv, x, y, w, h, g, title=f"{g['mod']} MODULES", accent=CYA)
     status_mark(cv, ix, iy, longest(iw - 2, "ComfyUI   v0.21.4", "ComfyUI v0.21.4",
                                     "ComfyUI", "Comfy"), True, g)
@@ -841,7 +899,8 @@ def too_small_notice(cv, W, H, m):
     cv.text(max(1, (W - run_width(short)) // 2), max(0, H // 2), short, fg=AMB)
 
 
-def draw_board(W, H, g, reg=None, draining=False, quiet=False):
+def draw_board(W, H, g, reg=None, draining=False, quiet=False, p=None):
+    p = p if p is not None else props_from_fixtures()
     cv = Canvas(W, H)
     rects, dropped, m = plan(W, H, draining)
     if m["too_small"]:
@@ -875,9 +934,9 @@ def draw_board(W, H, g, reg=None, draining=False, quiet=False):
         cv.pop()
     for name, x, y, w, h in rects:
         if name == "alarms" and quiet:
-            d_alarms(cv, x, y, w, h, g, alarms=[])   # the board with nothing wrong
+            d_alarms(cv, x, y, w, h, g, p, alarms=[])   # the board with nothing wrong
         else:
-            DRAW[name](cv, x, y, w, h, g)
+            DRAW[name](cv, x, y, w, h, g, p)
     if m["ticker"]:
         ty = H - m["footer"] - m["ticker"]
         cv.push(0, ty, W, 1)

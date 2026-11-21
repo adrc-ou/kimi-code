@@ -153,36 +153,60 @@ class Falsifiability(unittest.TestCase):
         report = golden.describe(frame, short)
         self.assertIn("height", report, report)
 
-    def test_baked_default_arguments_are_invisible_to_the_goldens(self):
-        """A characterisation test: this passing is a reminder of a defect, not a goal.
+    def test_a_widget_can_be_painted_in_a_state_other_than_its_default(self):
+        """M1, checked in both directions.
 
-        ``d_capacity`` and ``d_alarms`` take their inputs as default arguments
-        (``frac=CAP_FRAC``, ``art=CALM_ART``), so those values were frozen at import time and
-        patching the module name changes nothing the picture depends on. That is M1 in its
-        hardest form: not untidy code but an input no caller can supply, so the widget has
-        exactly one legal state and cannot be tested against another.
+        This replaces a characterisation test that asserted the *opposite* -- that `CAP_FRAC` and
+        `CALM_ART` were invisible to the goldens because they were bound as default arguments, which
+        froze each of those painters into exactly one legal state. It was written to fail when that
+        was fixed, and step 4a made it fail, which is the only reason anyone will believe it worked.
 
-        Step 4 converts the painters to props-by-value. When it lands this test starts
-        *failing*, and the fix is to invert it into the assertion it stands in for. Leaving it
-        passing quietly is the outcome to avoid, which is why the name says so. See M1 in
-        ``docs/ui-manifesto.md`` and step 4's acceptance criterion.
+        Both directions matter now. Mutating the module fixtures must change nothing for a painter
+        that was handed props -- otherwise the fixtures are still ambient state and M1 is still
+        violated. Handing a painter different props must change the picture -- otherwise the props
+        are decorative and the widget still has one legal state. A test that checked only the second
+        half would pass on a painter that ignored its arguments entirely.
         """
-        golden.spec()          # resolves the seam and puts the board's directory on the path
-        import board
+        import dataclasses
 
-        for attribute, value in (("CAP_FRAC", 0.5), ("CALM_ART", "waves")):
+        import board
+        from ui.glyph.tier import NF_G
+
+        probe = (160, 48)
+        fixed = board.props_from_fixtures()
+        reference = golden.picture_of(board.draw_board(*probe, NF_G, p=fixed))
+
+        # (1) a painter handed props ignores everything ambient. The fixture *builder* reading
+        # the module globals is correct -- that is where static mock data lives -- so this is
+        # tested at the painter, which is what M1 is actually about.
+        for attribute, value in (("CAP_FRAC", 0.5), ("CALM_ART", "cat"), ("LANES", ())):
             original = getattr(board, attribute)
             setattr(board, attribute, value)
             try:
-                repaint = golden.capture()
+                after = golden.picture_of(board.draw_board(*probe, NF_G, p=fixed))
             finally:
                 setattr(board, attribute, original)
-            stored = golden.load()["frames"]
-            moved = [label for label, frame in repaint["frames"].items()
-                     if golden.decode(frame) != golden.decode(stored[label])]
-            self.assertEqual(
-                moved, [],
-                f"{attribute} is reachable after all - invert this test (step 4 landed?)")
+            self.assertEqual(reference, after,
+                             f"{attribute} still reaches a painter that was given props")
+
+        # (2)+(3) the props drive the picture, and each field drives only its own card. The alarms
+        # card draws its artwork only when it has nothing to report, so the calm-path checks start
+        # from an empty alarm list; with the default fixtures populated, swapping the artwork moves
+        # no pixel and the assertion would have failed for a misleading reason.
+        quiet = dataclasses.replace(fixed, alarms=())
+        calm = golden.picture_of(board.draw_board(*probe, NF_G, p=quiet))
+        for field, value in (("capacity_frac", 0.05), ("calm_art", "cat")):
+            altered = golden.picture_of(board.draw_board(
+                *probe, NF_G, p=dataclasses.replace(quiet, **{field: value})))
+            self.assertNotEqual(calm, altered,
+                                f"a painter ignored props.{field}; the props are decorative")
+
+        # locality: props that leak between subjects are the same defect as a painter reading a
+        # global -- both mean the arguments stopped being the whole input.
+        cat = golden.picture_of(board.draw_board(
+            *probe, NF_G, p=dataclasses.replace(quiet, calm_art="cat")))
+        self.assertNotEqual(calm[26:36], cat[26:36], "the alarms card ignored its own artwork")
+        self.assertEqual(calm[2:24], cat[2:24], "the alarms artwork leaked into the capacity card")
 
 
 if __name__ == "__main__":

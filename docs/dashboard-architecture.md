@@ -718,6 +718,11 @@ earlier numbers, and the reason §7 quotes A/B deltas instead of profiles.
 
 ## 8. Conversion plan
 
+**Status.** Steps 0, 1, 2 and 3 have landed, each committed with the golden grids byte-identical;
+step 4a (props by value) has landed, step 4b (the widget contract and retained surfaces) has not.
+Where a step's measured result differs from the target set here, the difference is recorded in §7
+rather than the target being quietly rewritten.
+
 Seven steps, each independently shippable, each ending with the board painting the
 approved picture. Nothing in any step changes what the operator sees, because the
 approved picture is the regression test for all of them. Steps 1–5 are the mockup
