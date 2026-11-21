@@ -16,6 +16,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "dashboard") not in sys.path:
     sys.path.insert(0, str(ROOT / "dashboard"))
+sys.path.insert(0, str(ROOT / "tests"))
+import helpers  # noqa: E402
+
+helpers.add_tools_to_path()      # the board paints with ui.chroma and ui.glyph now
 
 import ansi  # noqa: E402
 import board  # noqa: E402
@@ -145,16 +149,18 @@ class GlyphTiers(unittest.TestCase):
         # Prove the table decided, not the host: a machine on an older UCD would see no
         # disagreement here at all, so make every host look like the old one and check
         # the answer still says two cells.
-        real = canvas.unicodedata.east_asian_width
+        from ui.glyph import width as glyph_width
+        real = glyph_width.unicodedata.east_asian_width
         try:
-            canvas.unicodedata.east_asian_width = lambda _ch: "N"
-            self.assertEqual(canvas.run_width(troublemaker), 2,
+            glyph_width.unicodedata.east_asian_width = lambda _ch: "N"
+            self.assertEqual(glyph_width.run_width(troublemaker), 2,
                              "width came from the host's tables, not the vendored one")
         finally:
-            canvas.unicodedata.east_asian_width = real
+            glyph_width.unicodedata.east_asian_width = real
 
     def test_the_vendored_table_is_well_formed(self):
-        table = canvas.WIDE_BMP
+        from ui.glyph import ucd
+        table = ucd.WIDE_BMP
         self.assertGreater(len(table), 20, "the table looks truncated")
         self.assertTrue(all(a <= b for a, b in table))
         self.assertTrue(all(b <= 0xFFFF for _a, b in table), "BMP only")
@@ -163,10 +169,11 @@ class GlyphTiers(unittest.TestCase):
         for (a, b), (c, _d) in itertools.pairwise(table):
             self.assertGreater(c, b, f"ranges {a:#x}-{b:#x} and {c:#x} overlap")
         # spot-check three known-wide regions so a bad regeneration is caught here
+        from ui.glyph import width as glyph_width
         for cp in (0x3000, 0xFF01, 0x4E00):
-            self.assertTrue(canvas.is_wide(chr(cp)), f"U+{cp:04X} should be wide")
+            self.assertTrue(glyph_width.is_wide(chr(cp)), f"U+{cp:04X} should be wide")
         for cp in (0x24, 0x2192, 0x2588, 0x25A0):
-            self.assertFalse(canvas.is_wide(chr(cp)), f"U+{cp:04X} should not be wide")
+            self.assertFalse(glyph_width.is_wide(chr(cp)), f"U+{cp:04X} should not be wide")
 
 
 class SizeFloor(unittest.TestCase):

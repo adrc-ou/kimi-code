@@ -15,12 +15,46 @@ produce identical geometry, differing only in the characters they draw.
 from __future__ import annotations
 
 import math
+import pathlib
+import sys
+
+# Transitional, and deleted when step 1 finishes. The colour and character truth this board
+# paints with now lives in ``tools/ui``, and this tree is entered by running ``app.py`` from
+# its own directory, so ``tools/`` has to be on the path before ``canvas`` is imported --
+# `canvas` reaching for `ui.chroma` is what would otherwise fail. The alternative was
+# repeating a PYTHONPATH line in each of the three wrappers and the two test modules, which
+# is four places that can disagree about one fact (M2).
+_TOOLS = str(pathlib.Path(__file__).resolve().parents[1] / "tools")
+if _TOOLS not in sys.path:
+    sys.path.insert(0, _TOOLS)
+
 
 from canvas import (  # noqa: E402
+    CALM,
+    Canvas,
+    area_chart,
+    calm_frame,
+    card,
+    cells,
+    cells_fit,
+    even_widths,
+    figlet_number,
+    longest,
+    meter,
+    meter_group,
+    row_band,
+    stale,
+    status_mark,
+)
+
+# Colour and character truth now lives in ui.chroma and ui.glyph; the drawing primitives still live
+# in canvas, which step 1 empties. Names are imported explicitly rather than by star, so a reader
+# can tell which layer a figure comes from (M2, M11).
+from ui.chroma.math import budget_ink, mix, pressure  # noqa: E402
+from ui.chroma.tokens import (  # noqa: E402
     ACC,
     AMB,
     AXIS,
-    CALM,
     CYA,
     DANGER,
     DIM,
@@ -34,25 +68,8 @@ from canvas import (  # noqa: E402
     VIO,
     VOID,
     WHITE,
-    Canvas,
-    area_chart,
-    budget_ink,
-    calm_frame,
-    card,
-    cells,
-    cells_fit,
-    even_widths,
-    figlet_number,
-    longest,
-    meter,
-    meter_group,
-    mix,
-    pressure,
-    row_band,
-    run_width,
-    stale,
-    status_mark,
 )
+from ui.glyph.width import run_width  # noqa: E402
 
 # ------------------------------------------------------------------ mock data --
 

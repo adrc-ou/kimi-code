@@ -14,314 +14,35 @@ from __future__ import annotations
 import contextlib
 import unicodedata
 
-FONT_STACK = ('"Hack Nerd Font Mono", "Hack Nerd Font", "SFMono-Regular", monospace')
+from ui.chroma.math import alpha, best_on, contrast, data_fill, mix, pressure
 
-# ---------------------------------------------------------------- palette ----
-VOID = "#04060a"        # outside the cards
-S1 = "#1a2233"          # card surface
-S2 = "#243049"          # title strip: an accent tab, not a level
-S3 = "#101724"          # the meter track: a shallow well. At #0e131c the empty part of
-                        # five stacked tracks out-voiced the fills that were the point
-RING = "#2c374e"
-GRID = "#4a5a7c"        # baseline: brighter than an interior rule, dimmer than data
-GRID_SOFT = "#33405c"   # interior rules: present, but never louder than a bar
-AXIS = "#8291ad"
-TXT = "#d5dced"
-DIM = "#8a95aa"
-FAINT = "#6c7b9b"      # tertiary text: still quiet, but readable
-
-ACC = "#7aa2f7"
-CYA = "#7dcfff"
-GRN = "#9ece6a"
-AMB = "#e0af68"
-ORG = "#ff9e64"
-RED = "#f7768e"       # signal red: used as ink
-DANGER = "#b62f3c"    # surface red for the banner: white text clears AA on it
-VIO = "#bb9af7"
-WHITE = "#f7f9fc"
-TAB_INK = "#080c14"     # the only ink that clears AA on every accent in the palette
-#: bottom-anchored fractions of a cell, used for the top row of an area chart
-EIGHTH = {1: "\u2581", 2: "\u2582", 3: "\u2583", 4: "\u2584",
-          5: "\u2585", 6: "\u2586", 7: "\u2587"}
-SURFACES = frozenset()   # extra surface colours, if a theme adds any
-#: A meter is a dark groove, a wash of the pressure hue, and one saturated cell at
-#: the leading edge. Stacked in a table, a saturated body turns five rows into one
-#: brown mass; the head alone carries the reading and the wash only carries the extent.
-METER_BODY = .42
-METER_GLOW = None      # unused: see the note on the head cell in meter()
-#: Sub-cell blending of an area chart's top row is deliberately absent: one cell of
-#: extra resolution costs a band of one-cell stripes wherever the series is flat.
-#: Dimming past this point drops a value below 3:1 on the card, so age beyond it
-#: has to be carried by a marker rather than by fading further.
-STALE_MAX = .5
-
-
-def rgb(h):
-    h = h.lstrip("#")
-    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
-
-
-def hexs(c):
-    r, g, b = c
-    return f"#{r:02x}{g:02x}{b:02x}"
-
-
-def mix(a, b, t):
-    ca, cb = rgb(a), rgb(b)
-    return hexs(tuple(round(ca[i] + (cb[i] - ca[i]) * t) for i in range(3)))
-
-
-def alpha(c, bg=VOID, t=1.0):
-    return mix(bg, c, t)
-
-
-def pressure(t):
-    """Hue encodes pressure: mint when roomy, amber near the limit, red at it."""
-    t = max(0.0, min(1.0, t))
-    for lo, hi, a, b in ((0, .62, "#4ec9a0", AMB), (.62, .86, AMB, ORG), (.86, 1, ORG, RED)):
-        if t <= hi:
-            return mix(a, b, (t - lo) / (hi - lo))
-    return RED
-
-
-def budget_ink(frac):
-    """A capacity readout is calm until it is nearly gone, then it is not.
-
-    Deliberately stepped rather than a continuous ramp: this number is the card's
-    headline, and a headline that changes shade at 61% teaches the operator nothing
-    they could not read off the digits.
-    """
-    if frac > 0.995:
-        return RED
-    if frac >= 0.90:
-        return ORG
-    return ACC
-
-
-def contrast(a, b):
-    """WCAG-ish luminance ratio between two hex colours."""
-    def lin(c):
-        return c / 12.92 if c <= .03928 else ((c + .055) / 1.055) ** 2.4
-
-    def lum(h):
-        r, g, bl = (v / 255 for v in rgb(h))
-        return .2126 * lin(r) + .7152 * lin(g) + .0722 * lin(bl)
-    la, lb = lum(a), lum(b)
-    return (max(la, lb) + .05) / (min(la, lb) + .05)
-
-
-#: Codepoints that Unicode classifies as Wide or Fullwidth, for the Basic Multilingual
-#: Plane. Generated from EastAsianWidth-18.0.0.txt (2026-06-29) and merged across
-#: neighbours, so 61 ranges cover what used to be 202.
-#:
-#: It is a table and not a call to ``unicodedata`` because the check has to give the
-#: same answer everywhere the dashboard is run. This file shipped a fallback glyph at
-#: U+2630, which Unicode 14 classified as neutral and Unicode 18 as wide -- so the
-#: program started fine on the machine that wrote it and raised ImportError-adjacent
-#: assertions on the operator's newer Python. A character being double-width is not a
-#: property of whichever database the host happens to carry, and a safety check that
-#: reads one local table can only ever be as portable as that table.
-#:
-#: Regenerate with:
-#:     curl -sS https://www.unicode.org/Public/UCD/latest/ucd/EastAsianWidth.txt
-#: and keep only the BMP W/F ranges, merged.
-WIDE_BMP = (
-    (0x01100, 0x0115f),   # W
-    (0x0231a, 0x0231b),   # W
-    (0x02329, 0x0232a),   # W
-    (0x023e9, 0x023ec),   # W
-    (0x023f0, 0x023f0),   # W
-    (0x023f3, 0x023f3),   # W
-    (0x025fd, 0x025fe),   # W
-    (0x02614, 0x02615),   # W
-    (0x02630, 0x02637),   # W
-    (0x02648, 0x02653),   # W
-    (0x0267f, 0x0267f),   # W
-    (0x0268a, 0x0268f),   # W
-    (0x02693, 0x02693),   # W
-    (0x026a1, 0x026a1),   # W
-    (0x026aa, 0x026ab),   # W
-    (0x026bd, 0x026be),   # W
-    (0x026c4, 0x026c5),   # W
-    (0x026ce, 0x026ce),   # W
-    (0x026d4, 0x026d4),   # W
-    (0x026ea, 0x026ea),   # W
-    (0x026f2, 0x026f3),   # W
-    (0x026f5, 0x026f5),   # W
-    (0x026fa, 0x026fa),   # W
-    (0x026fd, 0x026fd),   # W
-    (0x02705, 0x02705),   # W
-    (0x0270a, 0x0270b),   # W
-    (0x02728, 0x02728),   # W
-    (0x0274c, 0x0274c),   # W
-    (0x0274e, 0x0274e),   # W
-    (0x02753, 0x02755),   # W
-    (0x02757, 0x02757),   # W
-    (0x02795, 0x02797),   # W
-    (0x027b0, 0x027b0),   # W
-    (0x027bf, 0x027bf),   # W
-    (0x02b1b, 0x02b1c),   # W
-    (0x02b50, 0x02b50),   # W
-    (0x02b55, 0x02b55),   # W
-    (0x02e80, 0x02e99),   # W
-    (0x02e9b, 0x02ef3),   # W
-    (0x02f00, 0x02fd5),   # W
-    (0x02ff0, 0x02fff),   # W
-    (0x03000, 0x03000),   # F
-    (0x03001, 0x0303e),   # W
-    (0x03041, 0x03096),   # W
-    (0x03099, 0x030ff),   # W
-    (0x03105, 0x0312f),   # W
-    (0x03131, 0x0318e),   # W
-    (0x03190, 0x031e5),   # W
-    (0x031ef, 0x0321e),   # W
-    (0x03220, 0x03247),   # W
-    (0x03250, 0x0a48c),   # W
-    (0x0a490, 0x0a4c6),   # W
-    (0x0a960, 0x0a97c),   # W
-    (0x0ac00, 0x0d7a3),   # W
-    (0x0f900, 0x0faff),   # W
-    (0x0fe10, 0x0fe19),   # W
-    (0x0fe30, 0x0fe52),   # W
-    (0x0fe54, 0x0fe66),   # W
-    (0x0fe68, 0x0fe6b),   # W
-    (0x0ff01, 0x0ff60),   # F
-    (0x0ffe0, 0x0ffe6),   # F
+# Step 1 of docs/dashboard-architecture.md relocated the colour and character truth into `ui`
+# by layer. This imports exactly the names the drawing code below references -- not a re-export
+# of everything that left, which would only postpone the point at which a reader can tell where
+# a figure came from (M2, M11).
+from ui.chroma.tokens import (
+    ACC,
+    AMB,
+    AXIS,
+    DANGER,
+    DIM,
+    GRID,
+    GRID_SOFT,
+    GRN,
+    METER_BODY,
+    METER_GLOW,
+    RED,
+    S1,
+    S2,
+    S3,
+    STALE_MAX,
+    SURFACES,
+    TAB_INK,
+    TXT,
+    VOID,
 )
-
-
-def is_wide(ch):
-    """True when the published UCD says this codepoint occupies two cells."""
-    cp = ord(ch)
-    for start, end in WIDE_BMP:
-        if start <= cp <= end:
-            return True
-    return False
-
-
-def cell_width(ch, ambiguous=1):
-    if unicodedata.combining(ch) or unicodedata.category(ch) in ("Mn", "Me", "Cf"):
-        return 0
-    cat = unicodedata.category(ch)
-    if cat in ("Cc", "Cs", "Cn"):
-        return 0
-    if cat == "Co":                       # private use: Nerd Font icon, one cell
-        return 1
-    if is_wide(ch):                       # the published UCD, not the host's copy
-        return 2
-    eaw = unicodedata.east_asian_width(ch)
-    if eaw == "A":
-        return ambiguous
-    return 1
-
-
-def _plain_run(ch):
-    """True when a browser will not substitute a different advance for this glyph."""
-    o = ord(ch)
-    return o < 0x7F or (0xA0 < o < 0x2500)
-
-
-def run_width(s, ambiguous=1):
-    return sum(cell_width(c, ambiguous) for c in s)
-
-
-def nice_step(v):
-    import math
-    if v <= 0:
-        return 1
-    mag = 10 ** math.floor(math.log10(v))
-    for s in (1, 2, 2.5, 5, 10):
-        if v <= s * mag:
-            return s * mag
-    return 10 * mag
-
-
-def axis_scale(hi, nt):
-    """A top and a step that make every tick label round.
-
-    Picking ticks at round *rows* gives labels like 291k; picking a round *step*
-    and deriving the rows from it gives 300k. The labels are what people read.
-    """
-    import math
-    if hi <= 0:
-        return float(nt), 1.0
-    raw = hi / nt
-    mag = 10 ** math.floor(math.log10(raw))
-    for m in (1, 1.5, 2, 2.5, 3, 4, 5, 6, 7, 8, 9, 10):
-        step = m * mag
-        if step * nt >= hi:
-            return step * nt, step
-    step = 10 * mag
-    return step * nt, step
-
-
-def nice_max(v):
-    """Round an axis maximum up to 1/2/2.5/5 x 10^n so the tick labels are round."""
-    if v <= 0:
-        return 1
-    import math
-    mag = 10 ** math.floor(math.log10(v))
-    for step in (1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10):
-        if v <= step * mag:
-            return step * mag
-    return 10 * mag
-
-
-def resample(data, n, mode="mean"):
-    """Bucket samples into n columns, right-anchored.
-
-    ``None`` means "no data that old" and renders as blank: a two-minute session
-    must not be shown a flat line it never produced.
-
-    ``mode="mean"`` is what an area chart wants: taking the worst sample in every
-    bucket lifts each column to its own local peak, and a smooth series then draws
-    as a staircase of plateaus instead of a profile. ``mode="max"`` stays available
-    for a series where the column *is* the worst case (latency, queue depth).
-    """
-    if n <= 0:
-        return []
-    if len(data) < n:
-        return [None] * (n - len(data)) + list(data)
-    step = len(data) / n
-    out = []
-    for i in range(n):
-        lo = int(i * step)
-        bucket = data[lo:max(int((i + 1) * step), lo + 1)]
-        out.append(max(bucket) if mode == "max" else sum(bucket) / len(bucket))
-    return out
-
-
-def percentile(values, p):
-    """Nearest-rank percentile, so a single outlier cannot set a chart's scale."""
-    vs = sorted(values)
-    if not vs:
-        return 0.0
-    import math
-    return vs[min(len(vs) - 1, max(0, math.ceil(p / 100.0 * len(vs)) - 1))]
-
-
-def data_fill(colour, ground, want=3.2):
-    """Blend a series colour into its plot ground to a fixed weight.
-
-    A graph now wears its widget's accent, and the accents span pale cyan to deep red:
-    one blend factor makes the cyan series a washed-out slab and the red one a bruise.
-    Solving for a constant contrast against the ground means the six accents read as
-    the same kind of object, which is the whole reason to colour them in the first place.
-    """
-    lo, hi = 0.0, 1.0
-    for _ in range(24):
-        mid = (lo + hi) / 2
-        if contrast(mix(ground, colour, mid), ground) < want:
-            lo = mid
-        else:
-            hi = mid
-    return mix(ground, colour, (lo + hi) / 2)
-
-
-def best_on(bg, cands):
-    """The candidate ink with the most separation from whatever is underneath."""
-    return max(cands, key=lambda c: contrast(c, bg or VOID))
-
+from ui.flow.scale import axis_scale, percentile, resample
+from ui.glyph.width import cell_width, is_wide, run_width
 
 # ------------------------------------------------------------------ canvas ----
 
