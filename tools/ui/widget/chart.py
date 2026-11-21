@@ -1,0 +1,159 @@
+"""Area charts and half-block pairs: series drawn as ground, not as decoration.
+
+Gridlines take the colour of whatever is behind them and are dropped rather than truncated at the
+plot's outer edge, and the series caps are drawn with the eighth-block steps so a rise smaller than
+one row is still visible. Both choices came out of the same review: a chart whose ink disagrees with
+the ground it sits on reads as a compression artefact, and an interface that looks damaged is one
+the operator stops trusting (M11, M15).
+"""
+
+from __future__ import annotations
+
+from ui.chroma.math import best_on, data_fill, mix
+from ui.chroma.tokens import ACC, AMB, AXIS, DIM, GRID, GRID_SOFT, S1, TXT
+from ui.flow.scale import axis_scale, percentile, resample
+from ui.glyph.width import run_width
+
+
+def area_chart(cv, x, y, w, h, series, *, ceiling=None, colour=ACC, unit="",
+               marks=None):
+    """Solid columns, round ticks, and rules that are background rather than ink.
+
+    Layering, in order: columns are inked; rules are blended into whatever surface is
+    still showing, so they never cut a groove across a bar; the limit line is the one
+    thing allowed to cross the data, and it owns its axis label.
+    """
+    if h < 3 or w < 12:
+        return dict(labels=[], rows=0, top=0, step=0, skipped="too small")
+
+    def fmt(v):
+        if abs(v) < 0.5:
+            return "0"
+        return unit.format(f"{v:,.0f}") if unit else f"{v:,.0f}"
+
+    axis = max(3, min(7, run_width(fmt(999999))))
+    cw = max(4, w - axis - 2)
+    plot_x = x + axis + 1
+    data = resample(series, cw)
+    known = [v for v in data if v is not None]
+    rows = h - 1
+    base = y + rows
+    nt = max(3, min(5, round(rows / 3))) if rows >= 5 else max(2, rows - 1)
+    # A limit line needs a row that no tick wants. Below six rows they collide, and
+    # a tick silently surrendered to the line leaves an axis with one label on it,
+    # so the line -- not the scale -- is what a short plot gives up.
+    if ceiling and rows < 6:
+        ceiling = None
+    # A budget chart scales to the budget, so headroom is visible. A rate chart has
+    # no budget, and scaling it to its own maximum hands the whole upper half of the
+    # plot to one transient spike and flattens every real change into the floor.
+    hi = ceiling if ceiling else percentile(known, 90)
+    hi = max(hi, 1)
+    top, step = axis_scale(hi * 1.02, nt)
+
+    # one flat fill per column: a per-row gradient is a 4% step inside a single-cell
+    # band, which the eye reads as horizontal stripes across the series
+    plot_bg = mix(S1, "#dfe7f5", .10)   # raised: dark-on-dark cannot show an inset
+    body_col = data_fill(colour, plot_bg)
+
+    for i in range(cw):
+        for rr in range(rows):
+            cv.raw(plot_x + i, y + rr, " ", None, plot_bg)
+
+    def surface(col, row):
+        ch, _fg, bg = cv.at(col, row)
+        return ch == " " and bg == plot_bg
+
+    # 1. columns: whole cells, rounded. A tinted cap row was tried and is worse: one
+    # cell of sub-column resolution costs a band of one-cell stripes along the top of
+    # the area wherever the series is flat, and the profile was already fixed by
+    # bucketing with the mean and scaling to a percentile instead of the maximum.
+    for i, v in enumerate(data):
+        if v is None:
+            continue
+        filled = min(rows, max(1 if v > 0 else 0, round((v / top) * rows)))
+        for k in range(filled):
+            cv.raw(plot_x + i, base - 1 - k, " ", None, body_col)
+
+    # 2. rules as background bands
+    # faint enough to sit under the data, strong enough to carry a label across the
+    # plot: at .08 the rule is invisible and the axis is decoration
+    band = mix(plot_bg, ACC, .22)
+    ceil_row = base - 1 - round((ceiling / top) * (rows - 1)) if ceiling else None
+    for t in range(1, nt):
+        row = base - 1 - round((step * t / top) * (rows - 1))
+        if row == ceil_row:
+            continue
+        for i in range(cw):
+            if surface(plot_x + i, row):
+                cv.tint(plot_x + i, row, band, 1.0)
+    if ceiling is not None and 0 <= ceil_row < base:
+        # A dashed glyph, never a tinted row: filling the cell makes the reference as
+        # tall and heavy as a bar. Bg is preserved, so it reads over data and ground.
+        tag = fmt(ceiling)
+        gap = (3, 3 + run_width(tag) + 1)
+        with cv.layer():
+            for i in range(cw):
+                if gap[0] <= i < gap[1]:
+                    continue
+                _ch, _fg, bg = cv.at(plot_x + i, ceil_row)
+                cv.raw(plot_x + i, ceil_row, "\u254c",
+                       AMB if (bg or plot_bg) == plot_bg else mix(AMB, TXT, .6))
+            if run_width(tag) + 4 <= cw:
+                cv.text(plot_x + gap[0] + 1, ceil_row, tag, fg=AMB)
+
+    # 3. axis: labels only on rows the limit has not claimed
+    seen = {ceil_row}
+    labels = []
+    for t in range(nt + 1):
+        if t == 0 and marks:
+            continue      # the baseline is zero by construction, and the row below
+                          # it belongs to the time axis: two glyphs stacked there
+                          # read as one garbled label
+        row = base - 1 - round((step * t / top) * (rows - 1))
+        if 0 <= row < base and row not in seen:
+            cv.text(x, row, fmt(step * t)[-axis:].rjust(axis), fg=AXIS)
+            seen.add(row)
+            labels.append((row, fmt(step * t)))
+    for rr in range(rows):
+        cv.raw(x + axis, y + rr, "\u2502", GRID_SOFT)
+    cv.raw(x + axis, base - 1, "\u2524", AXIS)
+    # the baseline is always drawn; it sits one row below the ground, so a surface
+    # test here silently erased the axis
+    for i in range(cw):
+        cv.raw(plot_x + i, base, " ", None, mix(plot_bg, ACC, .16))
+    if marks:
+        placed = []
+        for mf, label in marks:
+            room = cw - run_width(label)
+            if room < 0:
+                continue
+            at = plot_x + round(mf * room)
+            # a narrow plot cannot carry three ticks; drop the middle one first
+            if any(at < p + run_width(placed_label) + 1
+                   and p < at + run_width(label) + 1
+                   for p, placed_label in placed):
+                continue
+            placed.append((at, label))
+            cv.text(at, base, label, fg=TXT if mf >= 1.0 else DIM)
+            if 0 < mf < 1.0 and plot_x < at < plot_x + cw - 1:
+                # one row of tick where it meets the axis, never a rule down the
+                # whole plot: the label already says where the mark belongs, and a
+                # tinted column reads as a bar that has no value
+                with cv.layer("axis"):
+                    _ch, _fg, under = cv.at(at, base - 1)
+                    cv.raw(at, base - 1, "│",
+                           best_on(under, (GRID_SOFT, mix(GRID, TXT, .70), TXT)))
+    # a component that reports what it drew is testable; one that only paints is
+    # judged by whether someone happens to look at the right screenshot
+    return dict(labels=labels, rows=rows, base=base, top=top, step=step,
+                ceiling=ceiling, ceil_row=ceil_row, marks=list(marks or []),
+                columns=len([v for v in data if v is not None]))
+
+
+def halfblock_pair(cv, x, y, w, lower, upper, cl, cu):
+    """Two series in one row: ▄ paints with the foreground, ▀ with the background."""
+    for i in range(w):
+        a = lower[i] if i < len(lower) else 0
+        b = upper[i] if i < len(upper) else 0
+        cv.raw(x + i, y, "\u2584", cl if a > .04 else S1, cu if b > .04 else S1)

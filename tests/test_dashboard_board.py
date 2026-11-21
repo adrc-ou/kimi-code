@@ -23,8 +23,12 @@ helpers.add_tools_to_path()      # the board paints with ui.chroma and ui.glyph 
 
 import ansi  # noqa: E402
 import board  # noqa: E402
-import canvas  # noqa: E402
 import spec  # noqa: E402
+from ui.chroma import tokens  # noqa: E402
+from ui.glyph import width  # noqa: E402
+from ui.glyph.tier import NF_G, PLAIN_G  # noqa: E402
+from ui.grid.canvas import Canvas  # noqa: E402
+from ui.widget import panel  # noqa: E402
 
 # The full ladder redraws several thousand boards; the suite samples it and `app.py
 # --check` runs the whole thing, so the deep sweep is still one command away.
@@ -58,7 +62,7 @@ class Shapes(unittest.TestCase):
     def test_no_widget_disappears_without_saying_so(self):
         """A card sent below the fold must be counted, never silently omitted."""
         for label, _note, W, H, dr in spec.SHAPES:
-            for tier, g in (("nerd", canvas.NF_G), ("plain", canvas.PLAIN_G)):
+            for tier, g in (("nerd", NF_G), ("plain", PLAIN_G)):
                 rects, dropped, m = board.plan(W, H, dr)
                 placed = {name for name, *_ in rects}
                 with self.subTest(shape=label, tier=tier):
@@ -73,7 +77,7 @@ class Shapes(unittest.TestCase):
 class TerminalEncoding(unittest.TestCase):
     def test_frame_survives_the_round_trip(self):
         for label, _note, W, H, dr in spec.SHAPES:
-            for tier, g in (("nerd", canvas.NF_G), ("plain", canvas.PLAIN_G)):
+            for tier, g in (("nerd", NF_G), ("plain", PLAIN_G)):
                 cv = board.draw_board(W, H, g, draining=dr)
                 with self.subTest(shape=label, tier=tier):
                     got = ansi.vm(ansi.paint(cv), W, H, base=cv.base)
@@ -85,7 +89,7 @@ class TerminalEncoding(unittest.TestCase):
 
     def test_truecolour_is_written_in_full(self):
         """A partial SGR would inherit the previous cell's surface across a jump."""
-        cv = board.draw_board(160, 48, canvas.NF_G)
+        cv = board.draw_board(160, 48, NF_G)
         stream = ansi.paint(cv)
         self.assertNotIn("\x1b[39m", stream)          # default foreground
         self.assertNotIn("\x1b[49m", stream)          # default background
@@ -94,8 +98,8 @@ class TerminalEncoding(unittest.TestCase):
                 self.assertTrue(";38;2;" in chunk or chunk.startswith("[0m"), chunk[:40])
 
     def test_a_resize_repaints_from_scratch(self):
-        small = board.draw_board(104, 30, canvas.NF_G)
-        big = board.draw_board(160, 48, canvas.NF_G)
+        small = board.draw_board(104, 30, NF_G)
+        big = board.draw_board(160, 48, NF_G)
         # The diff path is only valid at one size; a different frame must take the full
         # path, which is what `paint` does when the sizes disagree.
         stream = ansi.paint(big, small)
@@ -105,10 +109,10 @@ class TerminalEncoding(unittest.TestCase):
 
 class GlyphTiers(unittest.TestCase):
     def test_both_tiers_offer_the_same_roles(self):
-        self.assertEqual(set(canvas.NF_G), set(canvas.PLAIN_G))
+        self.assertEqual(set(NF_G), set(PLAIN_G))
 
     def test_only_the_nerd_tier_needs_a_patched_font(self):
-        for role, ch in canvas.PLAIN_G.items():
+        for role, ch in PLAIN_G.items():
             with self.subTest(role=role):
                 code = ord(ch)
                 self.assertFalse(0xE000 <= code <= 0xF8FF,
@@ -117,9 +121,9 @@ class GlyphTiers(unittest.TestCase):
                                  f"fallback role {role} is plane-15 private use")
 
     def test_no_fallback_glyph_is_double_width(self):
-        for ch in set(canvas.PLAIN_G.values()):
-            self.assertEqual(canvas.run_width(ch), 1, f"{ch!r} is not one cell")
-            self.assertFalse(canvas.is_wide(ch), f"{ch!r} is wide per the UCD table")
+        for ch in set(PLAIN_G.values()):
+            self.assertEqual(width.run_width(ch), 1, f"{ch!r} is not one cell")
+            self.assertFalse(width.is_wide(ch), f"{ch!r} is wide per the UCD table")
 
     def test_the_fallback_tier_stays_in_blocks_generic_monospace_covers(self):
         """Not a taste preference: this is the only reason the tier works at all.
@@ -131,7 +135,7 @@ class GlyphTiers(unittest.TestCase):
         """
         allowed = ((0x20, 0x7E), (0x2190, 0x21BB), (0x2200, 0x22FF), (0x2300, 0x23FF),
                    (0x2500, 0x257F), (0x2580, 0x259F), (0x25A0, 0x25FF))
-        for role, ch in canvas.PLAIN_G.items():
+        for role, ch in PLAIN_G.items():
             with self.subTest(role=role, ch=ch):
                 self.assertTrue(any(a <= ord(ch) <= b for a, b in allowed),
                                 f"{role} uses U+{ord(ch):04X}, outside the covered blocks")
@@ -144,8 +148,8 @@ class GlyphTiers(unittest.TestCase):
         asking the host. The table answers, whatever the host believes.
         """
         troublemaker = chr(0x2630)          # wide since Unicode 15; neutral before that
-        self.assertTrue(canvas.is_wide(troublemaker))
-        self.assertEqual(canvas.run_width(troublemaker), 2)
+        self.assertTrue(width.is_wide(troublemaker))
+        self.assertEqual(width.run_width(troublemaker), 2)
         # Prove the table decided, not the host: a machine on an older UCD would see no
         # disagreement here at all, so make every host look like the old one and check
         # the answer still says two cells.
@@ -193,11 +197,11 @@ class SizeFloor(unittest.TestCase):
         self.assertEqual(self.cards_at(24, 5), [])
 
     def test_a_window_that_cannot_hold_a_card_says_so(self):
-        cv = board.draw_board(24, 5, canvas.NF_G)
+        cv = board.draw_board(24, 5, NF_G)
         self.assertIn("too small", cv.plain())
 
     def test_the_smallest_supported_window_still_shows_the_token(self):
-        for tier, g in (("nerd", canvas.NF_G), ("plain", canvas.PLAIN_G)):
+        for tier, g in (("nerd", NF_G), ("plain", PLAIN_G)):
             cv = board.draw_board(80, 24, g)
             with self.subTest(tier=tier):
                 self.assertIn(board.TOKEN_TEXT, cv.plain())
@@ -215,9 +219,9 @@ class CardFrames(unittest.TestCase):
     def test_each_widget_leaves_no_bound_behind(self):
         for name, fn in sorted(board.DRAW.items()):
             for quiet in (False, True):
-                cv = canvas.Canvas(60, 20)
+                cv = Canvas(60, 20)
                 kwargs = {"alarms": []} if (name == "alarms" and quiet) else {}
-                fn(cv, 2, 2, 56, 16, canvas.NF_G, **kwargs)
+                fn(cv, 2, 2, 56, 16, NF_G, **kwargs)
                 with self.subTest(widget=name, calm=quiet):
                     self.assertEqual(len(cv.bounds), 1,
                                      f"{name} left {len(cv.bounds) - 1} bounds unpopped")
@@ -226,7 +230,7 @@ class CardFrames(unittest.TestCase):
         for W, H in ((160, 48), (232, 58), (80, 24), (104, 30)):
             for quiet in (False, True):
                 rects, _dropped, _m = board.plan(W, H)
-                cv = board.draw_board(W, H, canvas.NF_G, quiet=quiet)
+                cv = board.draw_board(W, H, NF_G, quiet=quiet)
                 with self.subTest(size=f"{W}x{H}", calm=quiet):
                     for name, x, y, w, _h in rects:
                         self.assertNotEqual(cv.g[y][x][0], " ",
@@ -236,8 +240,8 @@ class CardFrames(unittest.TestCase):
 
     def test_clearing_alarms_does_not_move_the_board(self):
         for W, H in ((160, 48), (232, 58)):
-            loud = board.draw_board(W, H, canvas.NF_G, quiet=False)
-            calm = board.draw_board(W, H, canvas.NF_G, quiet=True)
+            loud = board.draw_board(W, H, NF_G, quiet=False)
+            calm = board.draw_board(W, H, NF_G, quiet=True)
             for name, x, y, _w, _h in board.plan(W, H)[0]:
                 with self.subTest(size=f"{W}x{H}", card=name):
                     self.assertEqual(loud.g[y][x][0] != " ", calm.g[y][x][0] != " ")
@@ -253,7 +257,7 @@ class SelfTest(unittest.TestCase):
         real = board.d_alarms
         def leaky(cv, x, y, w, h, g, **kw):
             out = real(cv, x, y, w, h, g, **kw)
-            cv.raw(x, y, g["c_tl"], canvas.RED, canvas.VOID)      # re-open a bound by hand
+            cv.raw(x, y, g["c_tl"], tokens.RED, tokens.VOID)      # re-open a bound by hand
             cv.push(x + 2, y + 2, w - 4, h - 4)
             return out
         board.d_alarms = leaky
@@ -268,15 +272,15 @@ class SelfTest(unittest.TestCase):
         # Draw a card whose border is deliberately crossed, then confirm the audit that
         # is supposed to catch exactly that does. Without this, a checker that always
         # returns "ok" would pass every test above.
-        cv = canvas.Canvas(30, 10)
-        canvas.card(cv, 1, 1, 28, 8, canvas.NF_G, title="X", accent=canvas.ACC)
+        cv = Canvas(30, 10)
+        panel.card(cv, 1, 1, 28, 8, NF_G, title="X", accent=tokens.ACC)
         self.assertEqual(cv.overflow, [])
-        cv.raw(29, 9, "Z", canvas.TXT, canvas.RED)          # outside the card
+        cv.raw(29, 9, "Z", tokens.TXT, tokens.RED)          # outside the card
         self.assertTrue(cv.overflow, "a draw past the border went unnoticed")
 
     def test_parity_catches_a_corner_painted_in_the_wrong_colour(self):
-        good = board.draw_board(128, 38, canvas.NF_G)
-        bad = board.draw_board(128, 38, canvas.NF_G)
+        good = board.draw_board(128, 38, NF_G)
+        bad = board.draw_board(128, 38, NF_G)
         x, y = [r for r in board.plan(128, 38)[0] if r[0] == "capacity"][0][1:3]
         bad.g[y][x] = (" ", "#123456", "#654321")
         diffs = spec.parity([("c", None, good)], [("c", None, bad)])

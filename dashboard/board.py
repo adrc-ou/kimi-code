@@ -29,29 +29,11 @@ if _TOOLS not in sys.path:
     sys.path.insert(0, _TOOLS)
 
 
-from canvas import (  # noqa: E402
-    CALM,
-    Canvas,
-    area_chart,
-    calm_frame,
-    card,
-    cells,
-    cells_fit,
-    even_widths,
-    figlet_number,
-    longest,
-    meter,
-    meter_group,
-    row_band,
-    stale,
-    status_mark,
-)
-
 # Colour and character truth now lives in ui.chroma and ui.glyph; the drawing primitives still live
 # in canvas, which step 1 empties. Names are imported explicitly rather than by star, so a reader
 # can tell which layer a figure comes from (M2, M11).
-from ui.chroma.math import budget_ink, mix, pressure  # noqa: E402
-from ui.chroma.tokens import (  # noqa: E402
+from ui.chroma.math import budget_ink, mix, pressure  # noqa: E402  # noqa: E402
+from ui.chroma.tokens import (  # noqa: E402  # noqa: E402
     ACC,
     AMB,
     AXIS,
@@ -69,7 +51,15 @@ from ui.chroma.tokens import (  # noqa: E402
     VOID,
     WHITE,
 )
-from ui.glyph.width import run_width  # noqa: E402
+from ui.figure import figlet_number  # noqa: E402
+from ui.flow.columns import cells, cells_fit, even_widths, longest  # noqa: E402
+from ui.glyph.width import run_width  # noqa: E402  # noqa: E402
+from ui.grid.canvas import Canvas  # noqa: E402
+from ui.widget.calm import CALM, calm_frame  # noqa: E402
+from ui.widget.chart import area_chart  # noqa: E402
+from ui.widget.mark import stale, status_mark  # noqa: E402
+from ui.widget.meter import meter, meter_group, row_band  # noqa: E402
+from ui.widget.panel import card  # noqa: E402
 
 # ------------------------------------------------------------------ mock data --
 

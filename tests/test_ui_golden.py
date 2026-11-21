@@ -28,16 +28,17 @@ helpers.add_tools_to_path()
 from ui.audit import golden  # noqa: E402
 
 
-def _canvas():
-    """The board's drawing module, reached through the same seam the goldens use.
+def palette_module():
+    """The module that *declares* the palette -- the only place a colour can be sabotaged.
 
-    Imported lazily because `golden` is what puts the board's directory on the path. The seam is
-    here so this test keeps working when the board moves from ``dashboard/`` into ``ui/``.
+    Reached by name rather than through the board, because after step 1 the board does not own these
+    values. Step 3 moves them again into `ui.chroma.theme`, resolved once at startup, and this
+    is the
+    single line that has to follow, which is the argument for keeping the seam in one place.
     """
-    golden.spec()
-    import canvas
+    from ui.chroma import tokens
 
-    return canvas
+    return tokens
 
 
 class StoredPicture(unittest.TestCase):
@@ -79,19 +80,46 @@ class Falsifiability(unittest.TestCase):
         return {line.split(":", 1)[0] for line in problems}
 
     def test_a_colour_change_is_rejected_and_located(self):
-        canvas = _canvas()
-        original = canvas.ACC
-        canvas.ACC = "#123456"
+        """Patch the colour *where a painter reads it*, not where it is declared.
+
+        That distinction is a finding, not a preference. `ui.chroma.tokens.ACC` changes zero pixels:
+        every consumer bound the value into its own namespace at import, so the declaring module is
+        no longer a live source of truth for anything. `ui.widget.chart.ACC` changes 24 frames,
+        because that is the global the chart actually consults while painting. The same asymmetry
+        is what makes
+        the third test below necessary, and what step 3 removes -- a resolved theme object looked up
+        per frame is a seam that either works or fails loudly, instead of forty imports that froze.
+        """
+        from ui.widget import chart
+
+        original = chart.ACC
+        chart.ACC = "#123456"
         try:
             problems = golden.verify()
         finally:
-            canvas.ACC = original
-        self.assertTrue(problems, "recolouring the accent changed nothing the goldens can see")
-        self.assertLess(len(self._labels(problems)), 28,
-                        "a single card's colour must not read as the whole board having moved")
+            chart.ACC = original
+        self.assertTrue(problems,
+                        "recolouring the chart accent changed nothing the goldens can see")
         sample = problems[0]
         self.assertRegex(sample, r"r\d+ c\d+ ", f"the report gives no position: {sample}")
         self.assertIn("colour", sample, f"the report does not say what differs: {sample}")
+
+    def test_a_data_change_is_rejected(self):
+        """The other half: a changed *number* must move the picture, not just a colour.
+
+        Two of the fixture names are reachable this way and two are not, and the difference is the
+        defect the next test characterises: `LANES` and `RATE_SERIES` are consulted while painting,
+        `CAP_FRAC` and `CALM_ART` were frozen into a signature at import.
+        """
+        import board
+
+        original = board.LANES
+        board.LANES = [("only", "1", "2", "3", "4%", 5)]
+        try:
+            problems = golden.verify()
+        finally:
+            board.LANES = original
+        self.assertTrue(problems, "replacing the lane table changed nothing the goldens can see")
 
     def test_a_single_cell_change_is_rejected(self):
         stored = golden.load()

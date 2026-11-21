@@ -15,9 +15,25 @@ the one place where reaching for everything is clearer than enumerating it.
 from __future__ import annotations
 
 import ansi
-import canvas
 from board import *  # noqa: F401,F403
-from canvas import *  # noqa: F401,F403
+from ui.audit.picture import *  # noqa: F401,F403
+
+# Step 1 is dissolving canvas.py into ui by layer; the checker's whole argument is that it sees
+# the vocabulary under test without naming it, so each new layer joins the import list rather
+# than the list being enumerated by hand (see this module's docstring for why that is deliberate).
+from ui.chroma.math import *  # noqa: F401,F403
+from ui.chroma.tokens import *  # noqa: F401,F403
+from ui.figure import *  # noqa: F401,F403
+from ui.flow.columns import *  # noqa: F401,F403
+from ui.flow.scale import *  # noqa: F401,F403
+from ui.glyph.tier import *  # noqa: F401,F403
+from ui.glyph.width import *  # noqa: F401,F403
+from ui.grid.canvas import *  # noqa: F401,F403
+from ui.widget.calm import *  # noqa: F401,F403
+from ui.widget.chart import *  # noqa: F401,F403
+from ui.widget.mark import *  # noqa: F401,F403
+from ui.widget.meter import *  # noqa: F401,F403
+from ui.widget.panel import *  # noqa: F401,F403
 
 
 def frames():
@@ -91,7 +107,7 @@ def ansi_round_trip(label, cv):
 
 def incremental_matches_full(label, cv):
     """A diff repaint from a blank grid must equal the full repaint."""
-    blank = canvas.Canvas(cv.w, cv.h, base=cv.base)
+    blank = Canvas(cv.w, cv.h, base=cv.base)
     stream = ansi.paint(cv, blank)
     got = ansi.vm(stream, cv.w, cv.h, base=cv.base)
     bad = []
@@ -211,7 +227,7 @@ CONTRAST_RULES = [
 
 
 def contrast_lint():
-    from canvas import contrast
+    from ui.chroma.math import contrast
     return [f"{name}: {contrast(a, b):.2f} < {want}"
             for name, a, b, want in CONTRAST_RULES if contrast(a, b) + 1e-9 < want]
 
@@ -365,8 +381,8 @@ def legend_audit():
 
 def meter_alignment_audit():
     """Every row of a meter group must share one track origin and one track end."""
-    from canvas import Canvas as C
-    from canvas import meter_group as mg
+    from ui.grid.canvas import Canvas as C
+    from ui.widget.meter import meter_group as mg
     bad = []
     groups = [("capacity", [("out/min", 178200, 180000), ("requests", 4, 16),
                             ("subagent", 5, 5)]),

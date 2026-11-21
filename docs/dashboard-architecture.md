@@ -386,6 +386,30 @@ a `SIGCONT`, and on any mismatch. That combination is not what either framework 
 is what the numbers say this one can afford, and it keeps Ratatui's verifiable byte-diff
 while dropping its per-frame rebuild.
 
+### 3.5 A finding from step 1: import freezes a name, so the declaration stops being the source
+
+`from ui.chroma.tokens import ACC` does not create a reference to a live value. It binds the string
+into the importing module's namespace once, at import, and after that the declaring module is a
+historical record rather than a source of truth. The consequence was measured during the split, not
+argued: patching `ui.chroma.tokens.ACC` to a wrong colour changes **0 of 28** golden frames, while
+patching `ui.chroma.widget.chart.ACC` — the global the chart consults while it paints — changes 24.
+
+This is the same defect as the baked default arguments in M1, one level up, and it has three effects
+on the plan:
+
+- **Step 3 becomes load-bearing rather than tidy.** A theme *object* resolved once and looked up per
+  frame is the first colour seam in the system that a test can actually move. Forty modules that
+  each froze their own copy of a hex string is a design system in name only, and the check that
+  proves legibility is a check on a value nobody reads.
+- **The falsifiability tests must patch the reader, not the declaration**, and one of them now says so
+  in its docstring, because the obvious thing to patch is the wrong thing and the failure is silent.
+- **`spec.py`'s star-imports need care through the transition.** The checker's stated argument is that
+  it sees the vocabulary under test without enumerating it; when that vocabulary spreads across
+  fourteen modules, "without enumerating" turns into fourteen star-imports, and a name added to a new
+  layer is invisible to the checker until someone remembers to add its line. Step 4 replaces this with
+  the checker importing the *model* and asserting on the painted grid, which cannot go stale in that
+  way (M23).
+
 ---
 
 ## 4. What the operator sees, and where each number comes from

@@ -24,7 +24,7 @@ import tty
 
 import ansi
 import board
-from canvas import NF_G, PLAIN_G
+from ui.glyph.tier import NF_G, PLAIN_G
 
 TIOWINSZ = getattr(termios, "TIOCGWINSZ", 0x5413)
 MIN_COLS, MIN_ROWS = 20, 6          # below this there is no layout left to draw
