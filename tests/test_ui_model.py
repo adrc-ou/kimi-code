@@ -91,14 +91,23 @@ class DerivedViewHelpers(unittest.TestCase):
         self.assertFalse(base.merged(waiting=(req.key,)).idle)
 
     def test_service_counts_split_on_state_not_on_optimism(self):
+        """Four states, three honest buckets.
+
+        "Still starting" is not "broken", and "never heard from" is not "fine". Collapsing either
+        into the failing count is what makes a health summary flash red during a normal boot, which
+        is the fastest way to train an operator to ignore the one card meant to warn them.
+        """
         services = (model.ServiceFacts("kimi-web", "ok"),
                     model.ServiceFacts("searxng", "failed"),
                     model.ServiceFacts("proxy", "degraded"),
                     model.ServiceFacts("notyet", "unknown"))
         m = model.DashboardModel(pool=_pool(), lanes={}, services=services)
-        self.assertEqual(m.failing_services, 2)
-        self.assertEqual(m.healthy_services, 2,
-                         "unknown must not be counted as a failure the operator did not cause")
+        self.assertEqual(m.healthy_services, 1)
+        self.assertEqual(m.degraded_services, 1)
+        self.assertEqual(m.failing_services, 1,
+                         "a service merely starting is not a failure the operator caused")
+        self.assertEqual(m.healthy_services + m.degraded_services + m.failing_services, 3,
+                         "the unknown service belongs to none of the three counts")
 
     def test_an_alarm_stays_outstanding_until_acknowledged(self):
         alarm = model.Alarm("policy-drift", "alarm", "policy revalidation failed", first_seen=1.0)

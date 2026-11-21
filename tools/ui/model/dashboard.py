@@ -141,14 +141,31 @@ class EvictionFacts:
 
 @dataclasses.dataclass(frozen=True)
 class ServiceFacts:
+    """One thing the operator launched, and whether it is doing what it was asked to do.
+
+    `degraded` is its own state rather than a synonym for failure, because the summary the board
+    shows is "working / failing" and a container still passing its first healthcheck is neither.
+    Folding them together either flashes red during every normal boot or hides a service that is
+    genuinely wedged; keeping them apart lets the count say three things honestly.
+    """
+
     name: str
     state: str                      # ok | degraded | failed | unknown
     since: float = 0.0
     detail: str = ""
 
     @property
+    def failed(self) -> bool:
+        return self.state == "failed"
+
+    @property
+    def working(self) -> bool:
+        return self.state == "ok"
+
+    @property
     def unhealthy(self) -> bool:
-        return self.state not in {"ok", "unknown"}
+        """Deprecated alias kept for the summary call sites: failed only, never merely degraded."""
+        return self.failed
 
 
 @dataclasses.dataclass(frozen=True)
@@ -225,11 +242,15 @@ class DashboardModel:
 
     @property
     def healthy_services(self) -> int:
-        return sum(1 for s in self.services if not s.unhealthy)
+        return sum(1 for s in self.services if s.working)
+
+    @property
+    def degraded_services(self) -> int:
+        return sum(1 for s in self.services if s.state == "degraded")
 
     @property
     def failing_services(self) -> int:
-        return sum(1 for s in self.services if s.unhealthy)
+        return sum(1 for s in self.services if s.failed)
 
     @property
     def outstanding_alarms(self) -> tuple[Alarm, ...]:

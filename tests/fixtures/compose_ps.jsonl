@@ -1,0 +1,63 @@
+{
+  "Service": "kimi-agent",
+  "Name": "kimi-code-kimi-agent-1",
+  "State": "running",
+  "Status": "Up 2 hours (healthy)",
+  "Health": "healthy",
+  "ExitCode": 0,
+  "Project": "kimi-code"
+}
+{
+  "Service": "model-proxy",
+  "Name": "kimi-code-model-proxy-1",
+  "State": "running",
+  "Status": "Up 2 hours (healthy)",
+  "Health": "healthy",
+  "ExitCode": 0,
+  "Project": "kimi-code"
+}
+{
+  "Service": "searxng",
+  "Name": "kimi-code-searxng-1",
+  "State": "running",
+  "Status": "Up 2 hours (unhealthy)",
+  "Health": "unhealthy",
+  "ExitCode": 0,
+  "Project": "kimi-code"
+}
+{
+  "Service": "agent-state-init",
+  "Name": "kimi-code-agent-state-init-1",
+  "State": "exited",
+  "Status": "Exited (0) 2 hours ago",
+  "Health": "",
+  "ExitCode": 0,
+  "Project": "kimi-code"
+}
+{
+  "Service": "searxng-init",
+  "Name": "kimi-code-searxng-init-1",
+  "State": "exited",
+  "Status": "Exited (1) 2 hours ago",
+  "Health": "",
+  "ExitCode": 1,
+  "Project": "kimi-code"
+}
+{
+  "Service": "search-adapter",
+  "Name": "kimi-code-search-adapter-1",
+  "State": "running",
+  "Status": "Up 3 minutes (health: starting)",
+  "Health": "starting",
+  "ExitCode": 0,
+  "Project": "kimi-code"
+}
+{
+  "Service": "ghost-service",
+  "Name": "kimi-code-ghost-service-1",
+  "State": "bogus",
+  "Status": "",
+  "Health": "",
+  "ExitCode": 0,
+  "Project": "kimi-code"
+}
