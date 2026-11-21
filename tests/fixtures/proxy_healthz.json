@@ -1,0 +1,90 @@
+{
+  "status": "ok",
+  "policy_enforced": true,
+  "agent_lane": "long",
+  "subagent_limit": 5,
+  "providers": ["nrp"],
+  "usage_reporting_supported": true,
+  "policy_error": "",
+  "counters": {
+    "context:budget": 332500,
+    "context:reserved": 226410,
+    "context:estimated": false,
+    "concurrent_limit": 16,
+    "active:primary": 0,
+    "queued:primary": 0,
+    "limit:primary": 16,
+    "active:long": 1,
+    "queued:long": 0,
+    "limit:long": 16,
+    "active:subagent": 4,
+    "queued:subagent": 2,
+    "limit:subagent": 16
+  },
+  "lanes": {
+    "primary": {
+      "alias": "qwen3-primary",
+      "provider": "nrp-primary",
+      "model": "Qwen3.8 Flash Next",
+      "endpoint": "https://example.invalid/v1",
+      "credential": "nrp-api-key",
+      "context": 262144,
+      "max_input": 196608,
+      "output_clamp": 65536,
+      "reservation": 262144,
+      "exclusive": false,
+      "counters": ["context:nrp/Qwen3.8 Flash Next"]
+    },
+    "long": {
+      "alias": "qwen3-long",
+      "provider": "nrp-long",
+      "model": "Qwen3.8 Flash Next",
+      "endpoint": "https://example.invalid/v1",
+      "credential": "nrp-api-key",
+      "context": 1000000,
+      "max_input": 900000,
+      "output_clamp": 65536,
+      "reservation": 965536,
+      "exclusive": true,
+      "counters": ["context:nrp/Qwen3.8 Flash Next"]
+    },
+    "subagent": {
+      "alias": "qwen3-subagent",
+      "provider": "nrp-subagent",
+      "model": "Qwen3.8 Flash Next",
+      "endpoint": "https://example.invalid/v1",
+      "credential": "nrp-api-key",
+      "context": 66500,
+      "max_input": 55808,
+      "output_clamp": 10692,
+      "reservation": 66500,
+      "exclusive": false,
+      "counters": ["context:nrp/Qwen3.8 Flash Next"]
+    }
+  },
+  "stats": {
+    "rate_waits": 12,
+    "guard_rejections": 0,
+    "usage_unknown": 0,
+    "usage_unsupported": 0,
+    "deadline_stops": 0,
+    "stream_stalls": 1,
+    "gateway_timeouts": 0,
+    "local_lease_expired": 0,
+    "local_unusable_completions": 0,
+    "policy_errors": 0,
+    "images_seen": 12,
+    "images_pending": 3,
+    "images_evicted": 12,
+    "images_forced": 2,
+    "image_bytes_freed": 4299161
+  },
+  "image_eviction": {
+    "enabled": true,
+    "min_base64_bytes": 2048,
+    "fallback_body_bytes": null
+  },
+  "recovery": {"drift": false, "fatal": false, "reloading": false, "backoff": "", "reason": ""},
+  "engines": {},
+  "log": {"container_directory": "/var/log/proxy", "unavailable": null}
+}

@@ -40,6 +40,14 @@ class CorrelationKey:
 
 @dataclasses.dataclass(frozen=True)
 class LaneFacts:
+    """One lane as policy describes it, plus what it is holding right now.
+
+    `provider` and `counters` are carried because the drill-down has to answer "why is this
+    waiting", and the answer is a counter name rather than a number: a lane blocked on a shared
+    context budget is a different problem from one blocked on its own ceiling, and in the numbers
+    alone the two look identical.
+    """
+
     name: str
     alias: str
     model: str
@@ -47,6 +55,11 @@ class LaneFacts:
     max_input: int
     output_clamp: int
     reservation: int
+    # After the required fields, because a defaulted field before an undefaulted one is a TypeError
+    # at class creation. Positional construction elsewhere in the suite relies on the required
+    # order, so they move here rather than the callers changing.
+    provider: str = ""
+    counters: tuple[str, ...] = ()
     active: int = 0
     queued: int = 0
     limit: int = 16
