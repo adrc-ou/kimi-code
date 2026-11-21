@@ -15,7 +15,6 @@ import argparse
 import fcntl
 import json
 import os
-import select
 import signal
 import struct
 import sys
@@ -25,10 +24,11 @@ import tty
 import ansi
 import board
 from ui.glyph.tier import NF_G, PLAIN_G
+from ui.model.messages import Resized  # noqa: E402
+from ui.shell import loop  # noqa: E402
 
 TIOWINSZ = getattr(termios, "TIOCGWINSZ", 0x5413)
 MIN_COLS, MIN_ROWS = 20, 6          # below this there is no layout left to draw
-IDLE_REPAINT = 20.0                 # seconds before an idle frame is re-asserted
 QUIT_KEYS = frozenset({"q", "Q", "\x1b", "\x03", "\x04"})
 
 
@@ -131,47 +131,50 @@ def run(tier, drain=False, quiet=False, out=None):
     prev_winch = signal.signal(signal.SIGWINCH, on_winch)
     prev_cont = signal.signal(signal.SIGCONT, on_cont)
     stdin_fd = sys.stdin.fileno()
-    force_full = False
+
+    def on_message(message):
+        """Translate a message into an action; the return value is what may skip a paint."""
+        nonlocal want_refresh
+        if isinstance(message, loop.Keypress):
+            key = message.text
+            if any(ch in QUIT_KEYS for ch in key):
+                raise loop.Quit
+            if key == loop.TerminalEvents.REFRESH:
+                # Ctrl-L: the operator can see a damaged screen before this program can. Handled
+                # here rather than as a keymap binding because it is a terminal convention, in the
+                # family of Ctrl-C, and adding it to the legend would lengthen the approved footer
+                # for a key that is not a feature of this program.
+                want_refresh = True
+            return "none"          # a keypress is not itself a state change
+        return message.affects
+
     try:
         with screen:
             previous = None
-            while True:
+            want_refresh = False
+
+            def paint(kind):
+                """Rebuild the frame and emit it. The only place this program writes a frame."""
+                nonlocal previous, want_refresh
                 cols, rows = term_size(screen.fd)
-                # A resize, a resume, or a lost terminal makes every stored coordinate
-                # wrong, so the diff path is dropped and the grid is painted from scratch.
-                resized = (previous is not None
-                           and (previous.w, previous.h) != (cols, rows))
-                if resized or force_full or previous is None:
-                    screen.write(ansi.CLEAR)
-                    previous = None
-                force_full = False
                 cv = frame(cols, rows, tier, draining=drain, quiet=quiet)
-                screen.write(ansi.paint(cv, previous))
+                # A layout change cannot trust the stored grid: every coordinate the diff compares
+                # against may have moved. A paint change can, which is what keeps a ticking counter
+                # at a few hundred bytes instead of a full redraw.
+                if kind == "layout" or want_refresh or previous is None:
+                    want_refresh = False
+                    screen.write(ansi.CLEAR)
+                    screen.write(ansi.paint(cv))
+                else:
+                    screen.write(ansi.paint(cv, previous))
                 previous = cv
 
-                # Block until a key or a resize arrives, then come back here and settle
-                # the size properly -- the signal only says "something changed".
-                while True:
-                    ready, _, _ = select.select([stdin_fd, resize[0]], [], [], IDLE_REPAINT)
-                    if ready:
-                        break
-                    # Nothing happened for a while, so put the same frame back. A
-                    # console switch or a reattached multiplexer pane can hand the
-                    # program a blank or half-damaged screen with no signal at all,
-                    # and an idle redraw is the only thing that recovers from it.
-                    screen.write(ansi.CLEAR + ansi.paint(previous))
-                if resize[0] in ready:
-                    try:
-                        flags = os.read(resize[0], 64)
-                    except OSError:
-                        flags = b"r"
-                    force_full = b"c" in flags       # SIGCONT: assume the screen is gone
-                    continue
-                key = os.read(stdin_fd, 32).decode("utf-8", "replace")
-                if not key:                          # stdin closed (detached, `yes | ...`)
-                    return 0
-                if any(ch in QUIT_KEYS for ch in key):
-                    return 0
+            driver = loop.Loop(wait=loop.TerminalEvents(stdin_fd, resize[0]),
+                               on_message=on_message, paint=paint)
+            # The first frame is not caused by anything; it is the reason the program is running.
+            driver.submit(Resized(*term_size(screen.fd)))
+            driver.flush()
+            driver.run()
     finally:
         signal.signal(signal.SIGWINCH, prev_winch)
         signal.signal(signal.SIGCONT, prev_cont)

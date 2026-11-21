@@ -129,13 +129,18 @@ model, the view is rendered, and between messages it waits
 that is being timed: the proxy's stats poller schedules itself, and if nothing it
 reports changed, it changes no state and the screen never repaints.
 
-*Earned by:* `app.py:31` sets `IDLE_REPAINT = 20.0` and selects on stdin with a
-20-second timeout purely to re-assert a frame nobody asked for. That is a poll loop
-wearing an event loop's coat, and it is the only reason the current board redraws
-itself while doing nothing.
+*Earned by:* `app.py` used to set `IDLE_REPAINT = 20.0` and select on stdin with a
+20-second timeout purely to re-assert a frame nobody asked for -- a poll loop wearing
+an event loop's coat. Step 6b deleted it. The size of the thing was measured rather
+than argued: with the timer restored, an idle board emits 171,402 bytes over six quiet
+seconds; without it, under 64. `tests/test_ui_idle.py` asserts the second number and is
+proven to fail on the first, because an idle-session guarantee nobody can observe is a
+comment, not a contract.
 
-*Kept by:* a render counter. A quiet session must show renders at source cadence or
-lower, never at a fixed rate.
+*Kept by:* `RenderCount` in `ui.shell.loop`, and `tests/test_ui_idle.py`, which runs the
+real program under a pty and counts bytes rather than trusting the code path. The loop's
+own unit tests prove a starved waiter yields no paint; only the running program proves no
+timer is still hiding behind it.
 
 ### M6 — Coalesce; never paint the same frame twice
 
