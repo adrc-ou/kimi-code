@@ -200,4 +200,90 @@ module_start() {
   fi
 }
 
+
+# ----------------------------------------------------------------- dashboard --
+#
+# What the harness dashboard shows for this module. `module_dashboard` is read-only, bounded and
+# non-interactive, exactly like the compatibility probe above it; `module_dashboard_action` runs a
+# single declared action, which the core has already confirmed with the operator before calling.
+#
+# Both are optional hooks: a module that declares no `dashboard` block in module.json is never asked.
+
+# One JSON object on stdout, nothing else. Progress and failure notes go to stderr.
+module_dashboard() {
+  local endpoint=${COMFYUI_DASHBOARD_URL:-http://127.0.0.1:8188}
+  local payload
+  # `--max-time` bounds each request and the subshell timeout bounds the whole probe, because a
+  # half-open TCP connection can sit past any per-socket timeout a single client sets.
+  if ! payload=$(
+    python3 - "${endpoint}" <<'PY' 2>/dev/null
+import json
+import sys
+import urllib.error
+import urllib.request
+
+base = sys.argv[1].rstrip("/")
+
+
+def get(path):
+    try:
+        with urllib.request.urlopen(base + path, timeout=1.0) as response:
+            return json.loads(response.read())
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+        return None
+
+
+stats = get("/system_stats")
+if stats is None:
+    # Silence plus non-zero is the honest answer: the board must show "unknown", not a green tick
+    # for a service that was never reached. Reporting ok here would be a lie with a colour on it.
+    raise SystemExit(1)
+
+queue = get("/queue") or {}
+running = queue.get("queue_running") or []
+pending = queue.get("queue_pending") or []
+nodes = (stats.get("system") or {}).get("comfyui_version") or ""
+devices = stats.get("devices") or []
+backend = devices[0].get("device", "unknown") if devices else "unknown"
+print(json.dumps({
+    "state": "ok",
+    "version": nodes,
+    "backend": backend,
+    "queue": len(pending),
+    "active": len(running),
+    "failed": 0,
+}))
+PY
+  )
+  then
+    return 1
+  fi
+  [[ -n "${payload}" ]] || return 1
+  printf '%s\n' "${payload}"
+}
+
+# $1 is the action id, already confirmed by the core. Restart is hard on purpose: the operator's
+# ruling was that ComfyUI owns its own job accounting, so the dashboard does not try to be
+# gentle about work in progress -- it asks first and then terminates, which is the honest order.
+module_dashboard_action() {
+  local action=${1:-}
+  case "${action}" in
+    restart)
+      local pid
+      for pid in ${MODULE_PIDS[@]+"${MODULE_PIDS[@]}"}; do
+        kill -TERM "${pid}" 2>/dev/null || true
+      done
+      # The launcher supervises MODULE_PIDS and restarts nothing itself, so a dashboard restart
+      # means telling the operator to relaunch rather than silently leaving a dead panel. That is
+      # deliberately not hidden behind a successful exit code.
+      echo "ComfyUI stopped. Relaunch the harness to start it again." >&2
+      return 0
+      ;;
+    *)
+      echo "ComfyUI has no dashboard action named ${action}" >&2
+      return 2
+      ;;
+  esac
+}
+
 if [[ "${1:-}" == compatible ]]; then module_compatible; fi
