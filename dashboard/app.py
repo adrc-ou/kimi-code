@@ -23,9 +23,13 @@ import tty
 
 import ansi
 import board
+from ui.app.overlay import UIState, dispatch  # noqa: E402
 from ui.glyph.tier import NF_G, PLAIN_G
 from ui.model.messages import Resized  # noqa: E402
-from ui.shell import loop  # noqa: E402
+from ui.shell import (
+    keymap,  # noqa: E402
+    loop,  # noqa: E402
+)
 
 TIOWINSZ = getattr(termios, "TIOCGWINSZ", 0x5413)
 MIN_COLS, MIN_ROWS = 20, 6          # below this there is no layout left to draw
@@ -53,9 +57,10 @@ def term_size(fd):
     return 80, 24
 
 
-def frame(cols, rows, tier, draining=False, quiet=False):
+def frame(cols, rows, tier, draining=False, quiet=False, refused=0):
     g = NF_G if tier == "nerd" else PLAIN_G
-    return board.draw_board(cols, rows, g, draining=draining, quiet=quiet)
+    return board.draw_board(cols, rows, g, draining=draining, quiet=quiet,
+                          refused=refused)
 
 
 def render_text(cols, rows, tier, **kw):
@@ -131,14 +136,26 @@ def run(tier, drain=False, quiet=False, out=None):
     prev_winch = signal.signal(signal.SIGWINCH, on_winch)
     prev_cont = signal.signal(signal.SIGCONT, on_cont)
     stdin_fd = sys.stdin.fileno()
+    # The interface's own state: which view is open, which modes are on. Deliberately
+    # separate from the data model -- a mode is not a fact about the stack (M20).
+    ui = UIState()
 
     def on_message(message):
         """Translate a message into an action; the return value is what may skip a paint."""
         nonlocal want_refresh
         if isinstance(message, loop.Keypress):
             key = message.text
+            if key == "\x1b" and ui.overlays.showing:
+                # Escape closes a view, and at the bottom of the stack it does nothing rather than
+                # quitting. Quitting from a terminal is a deliberate act with its own key; a user
+                # backing out of a drill-down must not be able to end the harness by accident.
+                ui.overlays.pop()
+                return "layout"
             if any(ch in QUIT_KEYS for ch in key):
                 raise loop.Quit
+            action = keymap.lookup(keymap.DASHBOARD, key)
+            if action is not None:
+                return dispatch(ui, action)
             if key == loop.TerminalEvents.REFRESH:
                 # Ctrl-L: the operator can see a damaged screen before this program can. Handled
                 # here rather than as a keymap binding because it is a terminal convention, in the
@@ -157,7 +174,8 @@ def run(tier, drain=False, quiet=False, out=None):
                 """Rebuild the frame and emit it. The only place this program writes a frame."""
                 nonlocal previous, want_refresh
                 cols, rows = term_size(screen.fd)
-                cv = frame(cols, rows, tier, draining=drain, quiet=quiet)
+                cv = frame(cols, rows, tier, draining=ui.modes.on("drain") or drain,
+                           quiet=quiet, refused=ui.modes.shown)
                 # A layout change cannot trust the stored grid: every coordinate the diff compares
                 # against may have moved. A paint change can, which is what keeps a ticking counter
                 # at a few hundred bytes instead of a full redraw.

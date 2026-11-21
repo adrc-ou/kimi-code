@@ -15,6 +15,7 @@ import os
 import pty
 import re
 import select
+import signal
 import struct
 import sys
 import termios
@@ -68,13 +69,19 @@ class IdleSessionPaintsNothing(unittest.TestCase):
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", self.ROWS, self.COLS, 0, 0))
 
     def tearDown(self):
+        # Guarded on a truthy pid. `os.kill(0, SIGKILL)` signals the whole process group, which is
+        # the test runner: the same line in a sibling suite set pid to 0 on its already-reaped path
+        # and killed the run, with a 137 that looked exactly like an out-of-memory kill.
+        pid = getattr(self, "pid", None)
+        if not pid:
+            return
         try:
             os.write(self.fd, b"q")
         except OSError:
             pass
         time.sleep(0.3)
         try:
-            os.kill(self.pid, 9)
+            os.kill(pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
         try:

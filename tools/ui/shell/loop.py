@@ -215,13 +215,19 @@ class Loop:
             return False
         try:
             message = self._wait()
+            if message is None:
+                # Nothing to do and nothing to say: the loop is idle, and idle paints nothing.
+                return True
+            self.submit(message)
         except Quit:
+            # Caught here, not only around `_wait`. A handler raising Quit is the *normal* way
+            # this loop ends -- the operator pressed q -- and step 6b shipped it wrapping only the
+            # wait, so every clean exit left a traceback on the terminal and returned status 1. An
+            # interactive program whose normal shutdown looks like a crash is a bug regardless of
+            # what the exit code is used for.
             self.running = False
+            self.flush()                     # still deliver whatever the quit key also changed
             return False
-        if message is None:
-            # Nothing to do and nothing to say: the loop is idle, and an idle loop paints nothing.
-            return True
-        self.submit(message)
         if self._coalesce:
             self.drain_ready()
         self.flush()

@@ -987,7 +987,8 @@ def too_small_notice(cv, W, H, m):
     cv.text(max(1, (W - run_width(short)) // 2), max(0, H // 2), short, fg=AMB)
 
 
-def draw_board(W, H, g, reg=None, draining=False, quiet=False, p=None, cache=None):
+def draw_board(W, H, g, reg=None, draining=False, quiet=False, p=None, cache=None,
+               refused=0):
     p = p if p is not None else props_from_fixtures()
     cv = Canvas(W, H)
     rects, dropped, m = plan(W, H, draining, cards=REGISTRY.layout(),
@@ -1013,7 +1014,13 @@ def draw_board(W, H, g, reg=None, draining=False, quiet=False, p=None, cache=Non
     if m["banner"]:
         cv.push(0, 1, W, 1)
         cv.rect(0, 1, W, 1, bg=DANGER)
-        msg = "Stopping harness when all requests are finished, press x to cancel"
+        # The count is the acknowledgement. A flash that reverts needs a timer to revert it, and a
+        # timer is the thing step 6b removed; this instead says "I received your key and did not act
+        # on it" in a form that stays true until something else happens. It changes the bytes on the
+        # screen, which is what makes the refusal observable at all -- an identical repaint emits
+        # nothing, and an operator who pressed a key and saw nothing would press it again.
+        banner = "Stopping harness when all requests are finished, press x to cancel"
+        msg = banner if not refused else f"{banner}  \u00b7  {refused} ignored"
         if run_width(msg) + 4 <= W - 2:
             centre = max(1, (W - run_width(msg)) // 2)
             cv.text(centre, 1, msg, fg=WHITE)
