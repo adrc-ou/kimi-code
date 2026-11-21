@@ -33,6 +33,7 @@ if _TOOLS not in sys.path:
 # in canvas, which step 1 empties. Names are imported explicitly rather than by star, so a reader
 # can tell which layer a figure comes from (M2, M11).
 from ui.chroma.math import budget_ink, mix, pressure  # noqa: E402  # noqa: E402
+from ui.chroma.theme import THEME  # noqa: E402
 from ui.chroma.tokens import (  # noqa: E402  # noqa: E402
     ACC,
     AMB,
@@ -854,9 +855,9 @@ def draw_board(W, H, g, reg=None, draining=False, quiet=False):
             if W > 96 else f"{g['clock']} up 2h 14m")
     cv.push(0, 0, W, 1)
     brand = f" {g['bolt']}  Kimi Harness"
-    cv.text(1, 0, brand, fg=mix(VIO, TXT, .2))
+    cv.text(1, 0, brand, fg=THEME.ink["brand"])
     right = longest(W - run_width(brand) - 6, tail, f"{g['pass']} 6/6", "6/6")
-    cv.right(W - 1, 0, right, fg=mix(TXT, S1, .28))
+    cv.right(W - 1, 0, right, fg=THEME.ink["meta"])
     room = W - 5 - run_width(brand) - run_width(right)
     if room > 10:
         cv.fit(2 + run_width(brand), 0, longest(room, meta), fg=DIM)
@@ -900,7 +901,8 @@ def draw_board(W, H, g, reg=None, draining=False, quiet=False):
             if cells_fit(W - 2, cols):
                 break
         cells(cv, 1, ty, W - 2, cols, aligns=["l"] * len(cols),
-              fgs=([mix(AMB, TXT, .3)] if lead else []) + [mix(TXT, S1, .30)] * len(logs[:k]))
+              fgs=([THEME.ink["fold_note"]] if lead else [])
+                  + [THEME.ink["log_line"]] * len(logs[:k]))
         cv.pop()
     fy = H - m["footer"]
     two = m["footer"] > 1
@@ -925,7 +927,7 @@ def draw_board(W, H, g, reg=None, draining=False, quiet=False):
     items = list(cands[0])
     cells(cv, 1, fy, keys_room, [[i] for i in items], fgs=[DIM] * len(items))
     if keep_tok and not two:
-        cv.right(W - 1, fy, tok, fg=mix(TXT, S1, .05))
+        cv.right(W - 1, fy, tok, fg=THEME.ink["token"])
     if two:
         note_room = W - 4 - (run_width(tok) + 2 if keep_tok else 0)
         cv.fit(1, fy + 1, longest(note_room,
@@ -934,7 +936,7 @@ def draw_board(W, H, g, reg=None, draining=False, quiet=False):
                f"{g['bell']} notifications: unfocused only", "notifications: unfocused"),
                fg=FAINT)
         if keep_tok:
-            cv.right(W - 1, fy + 1, tok, fg=mix(TXT, S1, .05))
+            cv.right(W - 1, fy + 1, tok, fg=THEME.ink["token"])
     cv.pop()
     return cv
 

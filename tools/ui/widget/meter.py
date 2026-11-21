@@ -9,7 +9,7 @@ capacity rather than mere length -- a filled run against an empty track is the d
 from __future__ import annotations
 
 from ui.chroma.math import alpha, mix, pressure
-from ui.chroma.tokens import DIM, METER_BODY, METER_GLOW, S1, S3, TXT
+from ui.chroma.tokens import DIM, METER_BODY, METER_GLOW, PAPER, S1, S3, TXT
 from ui.glyph.width import run_width
 
 
@@ -71,7 +71,7 @@ def row_band(cv, x, y, w, i, *, bg=S1, strength=.05):
     row boundaries back, and at five percent it does that without drawing a grid.
     """
     if i % 2:
-        cv.rect(x, y, w, 1, bg=mix(bg, "#dfe7f5", strength))
+        cv.rect(x, y, w, 1, bg=mix(bg, PAPER, strength))
 
 
 def meter_group(cv, x, y, items, w, *, bg=S1, gap=2):

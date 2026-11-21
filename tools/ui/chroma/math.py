@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import functools
 
-from ui.chroma.tokens import ACC, AMB, ORG, RED, VOID
+from ui.chroma.tokens import ACC, AMB, ORG, RED, ROOMY, VOID
 
 
 @functools.lru_cache(maxsize=4096)
@@ -45,7 +45,7 @@ def alpha(c, bg=VOID, t=1.0):
 def pressure(t):
     """Hue encodes pressure: mint when roomy, amber near the limit, red at it."""
     t = max(0.0, min(1.0, t))
-    for lo, hi, a, b in ((0, .62, "#4ec9a0", AMB), (.62, .86, AMB, ORG), (.86, 1, ORG, RED)):
+    for lo, hi, a, b in ((0, .62, ROOMY, AMB), (.62, .86, AMB, ORG), (.86, 1, ORG, RED)):
         if t <= hi:
             return mix(a, b, (t - lo) / (hi - lo))
     return RED

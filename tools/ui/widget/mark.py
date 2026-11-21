@@ -7,7 +7,8 @@ which is the rule the launch engine had already written down and the board had t
 from __future__ import annotations
 
 from ui.chroma.math import mix
-from ui.chroma.tokens import GRN, RED, S1, STALE_MAX, TXT
+from ui.chroma.theme import THEME
+from ui.chroma.tokens import GRN, RED, S1, STALE_MAX
 
 
 def stale(value, t=0.0):
@@ -20,4 +21,4 @@ def status_mark(cv, x, y, label, ok, g, stale_t=0.0):
     if ok and stale_t >= STALE_MAX:
         mark = g["idle"]                     # old news: hollow the dot rather than vanish it
     cv.put(x, y, mark, fg=stale(GRN if ok else RED, stale_t))
-    cv.text(x + 2, y, label, fg=stale(mix(TXT, S1, .22), stale_t))
+    cv.text(x + 2, y, label, fg=stale(THEME.ink["quiet"], stale_t))

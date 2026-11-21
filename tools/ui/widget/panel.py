@@ -9,7 +9,7 @@ peripheral vision while it is telling them something is wrong (M12).
 
 from __future__ import annotations
 
-from ui.chroma.math import alpha
+from ui.chroma.theme import THEME
 from ui.chroma.tokens import ACC, DANGER, S1, TAB_INK, TXT, VOID
 from ui.glyph.width import run_width
 
@@ -21,7 +21,7 @@ def card(cv, x, y, w, h, g, *, title="", accent=ACC, alarm=None, framed=False):
     right edge was the full accent, which made the frame read as two different borders
     meeting at the corner rather than one line that turns.
     """
-    ring = accent if alarm is None else alpha(DANGER, S1, .62)
+    ring = accent if alarm is None else THEME.component["rail_alarm"]
     if framed:
         cv.rect(x + 1, y + 1, w - 2, h - 2, bg=S1)
         for j in range(1, h - 1):

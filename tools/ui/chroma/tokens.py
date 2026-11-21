@@ -78,6 +78,13 @@ WHITE = "#f7f9fc"
 
 TAB_INK = "#080c14"     # the only ink that clears AA on every accent in the palette
 
+#: The light ink every "raise this surface a little" blend mixes toward. It was written out as a
+#: literal inside two painters, which is how a palette value escapes the palette (M11).
+PAPER = "#dfe7f5"
+
+#: The coolest end of the pressure ramp. It was spelled out twice -- once inside
+#: `pressure`, once inside the theme -- which is two values waiting to disagree.
+ROOMY = "#4ec9a0"
 
 #: bottom-anchored fractions of a cell, used for the top row of an area chart
 EIGHTH = {1: "\u2581", 2: "\u2582", 3: "\u2583", 4: "\u2584",

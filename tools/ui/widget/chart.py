@@ -10,6 +10,7 @@ the operator stops trusting (M11, M15).
 from __future__ import annotations
 
 from ui.chroma.math import best_on, data_fill, mix
+from ui.chroma.theme import THEME
 from ui.chroma.tokens import ACC, AMB, AXIS, DIM, GRID, GRID_SOFT, S1, TXT
 from ui.flow.scale import axis_scale, percentile, resample
 from ui.glyph.width import run_width
@@ -53,7 +54,7 @@ def area_chart(cv, x, y, w, h, series, *, ceiling=None, colour=ACC, unit="",
 
     # one flat fill per column: a per-row gradient is a 4% step inside a single-cell
     # band, which the eye reads as horizontal stripes across the series
-    plot_bg = mix(S1, "#dfe7f5", .10)   # raised: dark-on-dark cannot show an inset
+    plot_bg = THEME.surface["plot"]   # a resolved role, not a blend performed per frame
     body_col = data_fill(colour, plot_bg)
 
     for i in range(cw):

@@ -184,7 +184,9 @@ def main(argv=None):
         prog="dashboard",
         description="The harness dashboard, frozen at the approved mockup. "
                     "Static data: this renders the layout, not the stack.")
-    ap.add_argument("--tier", choices=("nerd", "plain"), required=True,
+    # Not `required`: `--check` covers both registers itself and ignores this, so demanding it
+    # there made the flag that selects one register look like it selected which checks ran.
+    ap.add_argument("--tier", choices=("nerd", "plain"),
                     help="glyph tier: nerd needs Hack Nerd Font Mono, plain needs nothing")
     ap.add_argument("--drain", action="store_true", help="show the stop-when-finished banner")
     ap.add_argument("--quiet", action="store_true", help="no active alarms (the calm card)")
@@ -195,6 +197,10 @@ def main(argv=None):
                     help="print one frame at this size and exit (no terminal needed)")
     ap.add_argument("--format", choices=("text", "ansi", "json"), default="text")
     args = ap.parse_args(argv)
+
+    if not args.check and args.tier is None:
+        ap.error("--tier is required when rendering a frame (nerd or plain); "
+                 "--check covers both registers and needs neither")
 
     if args.check:
         # Deliberately tier-independent, and `--tier` is ignored here on purpose: spec.check()

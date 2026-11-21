@@ -21,7 +21,8 @@ from ui.audit.picture import *  # noqa: F401,F403
 # Step 1 is dissolving canvas.py into ui by layer; the checker's whole argument is that it sees
 # the vocabulary under test without naming it, so each new layer joins the import list rather
 # than the list being enumerated by hand (see this module's docstring for why that is deliberate).
-from ui.chroma.math import *  # noqa: F401,F403
+from ui.chroma.math import *
+from ui.chroma.theme import THEME  # noqa: F401,F403
 from ui.chroma.tokens import *  # noqa: F401,F403
 from ui.figure import *  # noqa: F401,F403
 from ui.flow.columns import *  # noqa: F401,F403
@@ -148,7 +149,7 @@ CONTRAST_RULES = [
     ("calm meter fill on card", ACC, S1, 3.0),
     ("card lifts off the page", S1, VOID, 1.22),
     ("title strip separates from the card", S2, S1, 1.10),
-    ("plot separates from the card", mix(S1, "#dfe7f5", .10), S1, 1.25),
+    ("plot separates from the card", THEME.surface["plot"], S1, 1.25),
     # A channel is a boundary, not a value: the fill and its head carry the reading, so
     # the well only has to be findable. The floor used to be 1.15, which the lightest
     # readable groove could not beat without out-shouting the bar it was framing.
@@ -156,10 +157,12 @@ CONTRAST_RULES = [
     ("title text on the strip", TXT, S2, 7.0),
     # every series colour is solved to the same weight against its own ground, so a
     # pale accent can't wash out and a loud one can't shout (see data_fill)
-    *[("series on its plot ground", data_fill(a, mix(S1, "#dfe7f5", .10)),
-       mix(S1, "#dfe7f5", .10), 3.0)
-      for a in ("#7aa2f7", "#7dcfff", "#9ece6a", "#e0af68", "#ff9e64", "#bb9af7",
-                "#f7768e")],
+    # The series colours are the dealt identities, not a second list of hex values: the table used
+    # to restate the palette here, which meant a retheme had to be done in two places and the check
+    # would pass either way -- passing on a value nobody paints is the failure mode M11 is about.
+    *[("series on its plot ground", data_fill(a, THEME.surface["plot"]),
+       THEME.surface["plot"], 3.0)
+      for a in sorted(set(THEME.identity.values()))],
     ("rule on card", GRID_SOFT, S1, 1.5),
     ("meter body on its groove", alpha(ACC, S1, METER_BODY), S3, 1.5),
     ("meter head on its body", ACC, alpha(ACC, S1, METER_BODY), 1.4),
@@ -213,7 +216,7 @@ CONTRAST_RULES = [
     ("calm meter fill on card", ACC, S1, 3.0),
     ("card lifts off the page", S1, VOID, 1.22),
     ("title strip separates from the card", S2, S1, 1.10),
-    ("plot separates from the card", mix(S1, "#dfe7f5", .10), S1, 1.25),
+    ("plot separates from the card", THEME.surface["plot"], S1, 1.25),
     # A channel is a boundary, not a value: the fill and its head carry the reading, so
     # the well only has to be findable. The floor used to be 1.15, which the lightest
     # readable groove could not beat without out-shouting the bar it was framing.
@@ -221,10 +224,12 @@ CONTRAST_RULES = [
     ("title text on the strip", TXT, S2, 7.0),
     # every series colour is solved to the same weight against its own ground, so a
     # pale accent can't wash out and a loud one can't shout (see data_fill)
-    *[("series on its plot ground", data_fill(a, mix(S1, "#dfe7f5", .10)),
-       mix(S1, "#dfe7f5", .10), 3.0)
-      for a in ("#7aa2f7", "#7dcfff", "#9ece6a", "#e0af68", "#ff9e64", "#bb9af7",
-                "#f7768e")],
+    # The series colours are the dealt identities, not a second list of hex values: the table used
+    # to restate the palette here, which meant a retheme had to be done in two places and the check
+    # would pass either way -- passing on a value nobody paints is the failure mode M11 is about.
+    *[("series on its plot ground", data_fill(a, THEME.surface["plot"]),
+       THEME.surface["plot"], 3.0)
+      for a in sorted(set(THEME.identity.values()))],
     ("rule on card", GRID_SOFT, S1, 1.5),
     ("meter body on its groove", alpha(ACC, S1, METER_BODY), S3, 1.5),
     ("meter head on its body", ACC, alpha(ACC, S1, METER_BODY), 1.4),
