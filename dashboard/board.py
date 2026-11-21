@@ -54,7 +54,7 @@ from ui.chroma.tokens import (  # noqa: E402
     WHITE,
 )
 from ui.figure import figlet_number  # noqa: E402
-from ui.flow.columns import cells, cells_fit, even_widths, longest  # noqa: E402
+from ui.flow.columns import Column, cells, cells_fit, even_widths, longest  # noqa: E402
 from ui.glyph.width import run_width  # noqa: E402
 from ui.grid import region  # noqa: E402
 from ui.grid.canvas import Canvas  # noqa: E402
@@ -636,21 +636,31 @@ def d_lanes(cv, x, y, w, h, g, p):
     reserved = {"primary": (0, 262144), "long": (742000, 965536),
                 "subagent": (199500, 332500)}
     row = iy
-    LANES_ALIGN = ["l", "r", "r", "r", "r"]
-    LANES_HEAD = [["lane"], ["act"], ["q"], ["reservation", "reserve", "resv"],
-                  ["share", "shr"]]
+    # The header and the rows declare their own alignment and ink. This used to be three parallel
+    # structures -- an option list per column, a list of alignment letters, a list of colours --
+    # which had to agree in length by attention alone, and which had to be written out twice because
+    # the narrow layout drops two columns and adds another. Now one list describes every column and
+    # `when` says which of them exist at a given width, so the two variants cannot drift.
+    head_fg = AXIS
+    row_fg = mix(TXT, S1, .15)
+    head = (Column("lane", align="l", fg=head_fg),
+            Column("act", align="r", fg=head_fg),
+            Column("q", align="r", fg=head_fg, when=wide),
+            Column("reservation", "reserve", "resv", align="r", fg=head_fg, when=wide),
+            Column("share", "shr", align="r", fg=head_fg))
     if last - row >= 4 and wide:
-        cells(cv, ix, row, iw, LANES_HEAD, aligns=LANES_ALIGN,
-              fgs=[AXIS] * len(LANES_HEAD))
+        cells(cv, ix, row, iw, head)
         row += 1
     for name, a, q, res, share, cap in LANES:
         if row > last:
             break
-        cols = ([[name], [a], [q], [res], [share]] if wide else
-                [[name[:5]], [a], ["/" + str(cap)], [share]])
-        cells(cv, ix, row, iw, cols,
-              aligns=LANES_ALIGN if wide else ["l", "r", "l", "r"],
-              fgs=[mix(TXT, S1, .15)] * len(cols))
+        cells(cv, ix, row, iw, (
+            Column(name if wide else name[:5], align="l", fg=row_fg),
+            Column(a, align="r", fg=row_fg),
+            Column(q, align="r", fg=row_fg, when=wide),
+            Column(res, align="r", fg=row_fg, when=wide),
+            Column("/" + str(cap), align="l", fg=row_fg, when=not wide),
+            Column(share, align="r", fg=row_fg)))
         row += 1
     if iw >= 30 and last - row >= len(LANES) + 1:   # what each lane holds right now
         cv.fit(ix, row, longest(iw, "reserved against worst case", "reserved"), fg=AXIS)
