@@ -39,6 +39,10 @@ from ui.source.base import Reading, Source, SourceLoop  # noqa: E402
 
 FIXTURE = Path(__file__).parent / "fixtures" / "proxy_healthz.json"
 
+#: The single context counter this plan declares. Its id contains a dot, which is why every reader
+#: below takes it as a whole key rather than as a path built by splitting one.
+COUNTER = "context:nrp/Qwen3.8 Flash Next"
+
 
 def payload():
     return json.loads(FIXTURE.read_text(encoding="utf-8"))
@@ -60,17 +64,30 @@ class ReadsTheRealShape(unittest.TestCase):
         self.assertFalse(pool.estimated, "this payload reports accounting figures")
         self.assertAlmostEqual(pool.percentage, 68.09, places=2)
 
-    def test_lane_counters_are_read_per_lane(self):
-        lanes = {name: src.parse_lane(name, raw, self.p["counters"])
-                 for name, raw in self.p["lanes"].items()}
-        self.assertEqual(lanes["subagent"].active, 4)
-        self.assertEqual(lanes["subagent"].queued, 2)
-        self.assertEqual(lanes["primary"].active, 0)
-        self.assertTrue(lanes["long"].exclusive)
-        self.assertFalse(lanes["primary"].exclusive)
+    def test_lane_activity_is_counted_from_the_requests_not_the_counter(self):
+        """Per-lane figures come from the table, because the counter does not have them.
+
+        Three lanes name one counter, so the snapshot's `active` is every lane at once: reading it
+        as a lane's own would have put five requests on `long` where exactly one is running, and
+        the number would have looked reasonable in a way a zero never does.
+        """
+        model, _missing = src.merge_facts(base_model(), self.p)
+        self.assertEqual((model.lane("subagent").active, model.lane("subagent").queued), (4, 2))
+        self.assertEqual((model.lane("long").active, model.lane("long").queued), (1, 0))
+        self.assertEqual((model.lane("primary").active, model.lane("primary").queued), (0, 0))
+        self.assertTrue(model.lane("long").exclusive)
+        self.assertFalse(model.lane("primary").exclusive)
+
+    def test_the_shared_counter_is_not_mistaken_for_a_lane_figure(self):
+        """The guard the wrong reading would have needed, stated as its own case."""
+        gates = src.counters_of(self.p, "context")
+        self.assertEqual(gates[COUNTER]["active"], 5, "one long and four subagents")
+        model, _missing = src.merge_facts(base_model(), self.p)
+        self.assertNotEqual(model.lane("subagent").active, gates[COUNTER]["active"])
+        self.assertEqual(model.lane("subagent").limit, gates[COUNTER]["request_limit"])
 
     def test_reservation_is_the_worst_case_a_lane_could_hold(self):
-        lanes = src.parse_lane("long", self.p["lanes"]["long"], self.p["counters"])
+        lanes = src.parse_lane("long", self.p["lanes"]["long"], src.pool_gate(self.p))
         self.assertEqual(lanes.worst_case, 965536)
         self.assertEqual(lanes.reservation, 965536)
 
@@ -109,21 +126,17 @@ class AbsenceIsNotZero(unittest.TestCase):
         """The honest current behaviour, pinned so a change here is a decision and not a drift.
 
         `merge_facts` reports *field* absences (the projector's `missing` list), not missing counter
-        keys -- so a payload that has a `counters` object without `context:budget` yields budget 0
+        keys -- so a payload whose context counter has lost `context_budget` yields a budget of 0
         with no complaint. That is recorded rather than asserted-as-correct: the board must not show
         "0 of 0" as though it were an accounting fact, and the fix is to surface key-level absence
         too. Until then this test at least fails loudly if someone starts defaulting it to a number
         that looks like headroom.
-
-        The one absence it does name is the request table, because a bare `/healthz` reply never
-        carried one. A report written by the probe does, and `test_ui_inflight` exercises that path
-        against a live proxy.
         """
         doc = payload()
-        del doc["counters"]["context:budget"]
+        del doc["counters"][COUNTER]["context_budget"]
         merged, missing = src.merge_facts(base_model(), doc)
         self.assertEqual(merged.pool.budget, 0)
-        self.assertEqual(missing, ("inflight",))
+        self.assertEqual(missing, (), "no *field* is absent, which is exactly what goes unreported")
 
     def test_the_projector_records_fields_the_payload_lack(self):
         import importlib.util
@@ -146,16 +159,19 @@ class AbsenceIsNotZero(unittest.TestCase):
 
 
 class MergePreservesWhatTheReportDoesNotCarry(unittest.TestCase):
-    def test_polling_healthz_does_not_erase_the_in_flight_table(self):
+    def test_polling_without_a_table_does_not_erase_the_in_flight_rows(self):
         from ui.model.dashboard import CorrelationKey, InFlight
 
         req = InFlight(key=CorrelationKey("sess41a2", 3), lane="long", state="streaming",
                        started=1.0)
         started = base_model().merged(requests=(req,))
-        merged, _missing = src.merge_facts(started, payload())
+        doc = payload()
+        del doc["inflight"]
+        merged, missing = src.merge_facts(started, doc)
         self.assertEqual(merged.requests, (req,),
                          "a poll wiped requests the report never mentioned -- the board would "
                          "flicker between two states")
+        self.assertIn("inflight", missing)
 
 
 class SchedulingIsBounded(unittest.TestCase):
@@ -340,62 +356,73 @@ class InflightTableReads(unittest.TestCase):
         self.assertIn("inflight", missing)
 
 
-class TheCounterVocabularyIsNotTheRealOne(unittest.TestCase):
-    """The pool and the lane gauges read names the proxy has never emitted.
+class TheCounterVocabularyIsTheRealOne(unittest.TestCase):
+    """Both fixtures are shaped the way the proxy shapes its reply.
 
-    `Enforcement.snapshot()` nests per counter: `counters["context:nrp/…"]` holds
-    `context_budget`, `reserved_context`, `request_limit` and the lane-blind activity tallies.
-    `parse_pool` and `parse_lane` look for `context:budget`, `active:long`, `limit:long` at the top
-    level of that object. None of those exist, so against a live proxy the pool reads zero and
-    every lane reads idle -- while the whole suite stays green, because the scenario fixture was
-    written from the same misreading as the parser. `tests/fixtures/proxy_report_captured.json` is
-    the counter-example: bytes off a running proxy, which `python -m ui.replay` renders as
-    `pool 0 / 0`.
+    This class existed to record the opposite: `parse_pool` and `parse_lane` were reading flat
+    names -- `context:budget`, `active:long`, `limit:long` -- that the proxy has never emitted, so
+    the capacity gauge read zero and every lane read idle against a live stack while the whole
+    suite stayed green. The scenario fixture had been transcribed from the same misreading as the
+    parser, which is the reason three unit tests could agree with each other and disagree with the
+    program.
 
-    Recorded as an expected failure rather than a comment because the day the parser is fixed this
-    test starts reporting an *unexpected success*, which is the loudest available signal that the
-    fixture, the pinned 68.1% figures, and the goldens all need re-deriving from a real capture at
-    the same time. Fixing the parser alone would move the hero gauge and leave the picture behind.
-
-    The shape assertions run unconditionally: they hold today and must hold afterwards, and they
-    are what stops the flat vocabulary from creeping back in as a compatibility branch.
+    What keeps that from returning is not the assertions below, it is `proxy_report_captured.json`
+    -- bytes written by a probe against a running proxy -- and the shape test that requires the
+    hand-staged fixture to use exactly its vocabulary. A fixture can be wrong; two independent
+    sources of the same document cannot both be wrong about its keys in the same way.
     """
 
     def captured(self):
         path = Path(__file__).parent / "fixtures" / "proxy_report_captured.json"
         return json.loads(path.read_text(encoding="utf-8"))
 
-    def test_the_wire_nests_counters_by_counter_id(self):
-        counters = self.captured()["counters"]
-        self.assertEqual(list(counters), ["context:nrp/Qwen3.8 Flash Next"])
-        inner = counters["context:nrp/Qwen3.8 Flash Next"]
-        self.assertEqual(
-            set(inner),
-            {"active", "active_primary", "active_subagents", "waiting_primary",
-             "reserved_context", "context_budget", "context_ceiling", "exclusive_at",
-             "request_limit", "subagent_limit"},
-        )
-        for flat in ("context:budget", "context:reserved", "active:long", "limit:long"):
-            self.assertNotIn(flat, counters, f"the fictional name {flat} came back")
+    def test_both_fixtures_nest_counters_by_counter_id(self):
+        for document in (payload(), self.captured()):
+            counters = document["counters"]
+            self.assertEqual(list(counters), [COUNTER])
+            for flat in ("context:budget", "context:reserved", "concurrent_limit",
+                         "active:long", "queued:long", "limit:long", "context:estimated"):
+                self.assertNotIn(flat, counters, f"the fictional name {flat} came back")
 
-    @unittest.expectedFailure
-    def test_the_pool_gauge_reads_the_live_payload(self):
+    def test_the_scenario_fixture_uses_the_live_vocabulary_exactly(self):
+        """Same keys, not merely the same shape -- a renamed field must fail here first."""
+        live = set(self.captured()["counters"][COUNTER])
+        staged = set(payload()["counters"][COUNTER])
+        self.assertEqual(staged, live)
+
+    def test_the_pool_reads_the_live_payload(self):
         pool = src.parse_pool(self.captured())
         self.assertEqual(pool.budget, 332_500)
         self.assertGreater(pool.reserved, 0)
+        self.assertLess(pool.reserved, pool.budget)
 
-    @unittest.expectedFailure
+    def test_the_pool_is_not_read_as_a_lane_window(self):
+        """Three lanes share one allowance, and the widest window is 965,536 of it."""
+        pool = src.parse_pool(payload())
+        self.assertEqual(pool.budget, 332_500, "the counter's number, not any lane's")
+
     def test_a_lane_reports_the_requests_it_is_actually_serving(self):
-        """Per-lane activity is not in the snapshot at all.
-
-        The gate tallies `active`, `active_primary` and `active_subagents` per *counter*, and three
-        lanes share one counter, so no amount of name-fixing in `parse_lane` recovers "how many
-        long requests are running". Only the in-flight registry knows a request's lane, which makes
-        this a wiring change onto `/inflight` rather than a field rename.
-        """
         model, _missing = src.merge_facts(base_model(), self.captured())
         self.assertEqual(model.lane("long").active, 1)
         self.assertEqual(model.lane("subagent").queued, 1)
+        self.assertEqual(model.lane("primary").active, 0)
+
+    def test_a_reserve_of_estimate_is_marked_as_guessed(self):
+        """The pool figure is priced from a character count until the response reports tokens.
+
+        Reported only when there is something in the pool to be an estimate *of*: a zero reserved
+        is an exact zero, and stamping it [estimated] would hedge a measurement that needs no
+        hedging, teaching the operator to read the marker as noise.
+        """
+        with_table, _ = src.merge_facts(base_model(), self.captured())
+        self.assertTrue(with_table.pool.estimated)
+
+        idle = dict(self.captured())
+        idle["inflight"] = {"count": 0, "waiting": 0, "requests": [],
+                            "totals": {"admitted": 0, "retried": 0, "completed": 0, "failed": 0}}
+        idle["counters"] = {COUNTER: {**idle["counters"][COUNTER], "reserved_context": 0}}
+        without_table, _ = src.merge_facts(base_model(), idle)
+        self.assertFalse(without_table.pool.estimated)
 
 
 if __name__ == "__main__":

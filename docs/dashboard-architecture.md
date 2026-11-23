@@ -422,16 +422,18 @@ the interface in the entire plan.
 
 | Card | Figure | Origin | Status |
 | --- | --- | --- | --- |
-| CAPACITY | reserved / budget, %, in flight | `/healthz` → `enforcement.snapshot()` counters | **exists** |
+| CAPACITY | reserved / budget, %, in flight | `/healthz` → `enforcement.snapshot()` counters, nested under the counter id | **verified live** |
 | | rate waits, guard rejections, policy errors | `/healthz` → `stats.*` | **exists** |
 | | "alone ≥ 350k", running alone | `/healthz` → `lanes.*.exclusive`, `reservation` | **exists** |
+| | whether the fill is measured or estimated | **`/inflight`** — priced from a character count on remote lanes, from the engine's count on local ones | **new endpoint** |
 | | series history | dashboard-side ring buffer (samples are events, not state) | new, trivial |
 | THROUGHPUT | tokens/s now, session mean, busy window | `/healthz` → usage accounting + `stats.usage_*` | **exists** |
 | | first-token p50/p95/p99 | **`/inflight`** — needs timings per request | **new endpoint** |
 | | images evicted, MB freed, forced, pending | `/healthz` → `stats.images_*`, `image_bytes_freed` | **exists** |
 | | requests this session, retried, refused | `/inflight` history counters | **new endpoint** |
 | IN FLIGHT | per-request lane, age, retries, throttle | `/inflight` | **new endpoint** |
-| LANES | per-lane in flight / limit, share, reservation | `/healthz` → `lanes.*` + counters | **exists** |
+| LANES | per-lane in flight / queued, share | **`/inflight`, counted by lane** — the gate tallies per counter and three lanes share one, so the snapshot cannot say which lane a request arrived on | **new endpoint** |
+| | per-lane ceiling | `/healthz` → the context counter's `request_limit` | **verified live** |
 | | subagent concurrency ceiling | `/healthz` → `subagent_limit` | **exists** |
 | | conversation-scoped roll-up | `/inflight`, keyed (§5) | **new endpoint** |
 | ALARMS | alarm list, ages, acknowledgments | every source, plus policy drift from `/healthz` | **exists** |
@@ -932,14 +934,15 @@ What to look for, in priority order:
    `lanes`, `stats`, `inflight` — means a field name in this repository disagrees with the proxy
    actually running, which is the class of defect the captured fixture exists to prevent and the one
    a hand-written fixture could hide forever.
-2. `pool` will read `0 / 0 (0.0%)`, and that is a known defect, not your stack. The proxy nests its
-   counters under the counter id; `parse_pool` looks for flat names that do not exist, so the
-   capacity gauge is dead against a live payload while passing every test it has. The gap is
-   recorded as an expected failure in `tests/test_ui_source.py`, together with the reason fixing it
-   is not merely a rename — the per-lane tallies the LANES card wants are not in that snapshot at
-   any depth, because three lanes share one counter and only the in-flight registry knows which
-   lane a request came from. If you see a non-zero budget here, the parser got fixed and those
-   tests will be reporting unexpected successes.
+2. `pool` should show a non-zero budget. It used to read `0 / 0 (0.0%)` no matter what the proxy was
+   doing: `parse_pool` and `parse_lane` were reading a flat counter vocabulary (`context:budget`,
+   `active:long`, `limit:long`) that the proxy has never emitted, and both stayed green under test
+   because the scenario fixture had been transcribed from the same misreading as the parser. The
+   parsers now read the nested form and the per-lane figures come from the request table, since
+   three lanes share one counter and no depth of the snapshot says which lane a request arrived on.
+   `tests/fixtures/proxy_report_captured.json` is the live bytes this is checked against; if your
+   `missing` list names a counter field, that file is the one that is out of date, and re-capturing
+   it is the fix.
 3. `requests` should list one row per live generation. Send a prompt, run the probe mid-turn, and
    check the row's `lane`, `state` and `reservation` against what you expect that turn to be charged.
 4. The probe exits 0 even when both endpoints refuse: it writes a report saying so rather than

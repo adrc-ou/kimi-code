@@ -17,7 +17,9 @@ different statements, and only one of them is safe to show in red.
 
 from __future__ import annotations
 
+import dataclasses
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -59,16 +61,72 @@ class ProxySource(Source):
         return Reading(source=self.name, ok=True, value=payload)
 
 
-def parse_lane(name: str, raw: dict[str, Any], counters: dict[str, Any]) -> LaneFacts:
-    """One lane as the proxy describes it, plus the live counters keyed by lane where possible.
+def counters_of(payload: Mapping[str, Any], family: str) -> dict[str, dict[str, Any]]:
+    """Every enforcement counter of one family, keyed by its counter id.
 
-    `counters` is the enforcement snapshot, which names gates rather than lanes; the mapping from a
-    lane to its gate is by the counter ids the lane declares, so the same number is never read twice
-    under two names.
+    A counter id is `<family>:<subject>`, so the family is readable without knowing any model's
+    name. Everything the board shows about capacity comes through here, which is the point: the
+    proxy nests its tallies per counter, and a reader that looks for `active:long` at the top level
+    of that object finds nothing and reports an idle system with a straight face.
     """
-    active = _first_number(counters, f"active:{name}", f"{name}:active", f"lane:{name}:active")
-    queued = _first_number(counters, f"queued:{name}", f"{name}:queued", f"lane:{name}:queued")
-    limit = _first_number(counters, f"limit:{name}", f"{name}:limit")
+    counters = payload.get("counters") or {}
+    return {
+        str(key): value
+        for key, value in counters.items()
+        if isinstance(value, Mapping) and str(key).split(":", 1)[0] == family
+    }
+
+
+def pool_gate(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """The context counter every lane reserves against, which is what "the pool" means.
+
+    Chosen by agreement rather than by position: a lane declares the counter ids it is charged to,
+    and the one all lanes name is the allowance they share. When no single context counter is common
+    to every lane, the plan has more than one pool and the board has one gauge -- the widest is
+    shown, which under-reports how full the headline figure is rather than borrowing another
+    allowance's arithmetic and over-reporting it. A second plan with a second pool needs a second
+    card, and that is a design change, not a rename.
+    """
+    gates = counters_of(payload, "context")
+    if not gates:
+        return {}
+    shared: set[str] | None = None
+    for raw in (payload.get("lanes") or {}).values():
+        if not isinstance(raw, Mapping):
+            continue
+        declared = set(str(name) for name in (raw.get("counters") or ())) & set(gates)
+        shared = declared if shared is None else shared & declared
+    if shared:
+        return gates[sorted(shared)[0]]
+    return gates[sorted(gates)[0]]
+
+
+def gate_for(raw: Mapping[str, Any], gates: Mapping[str, Mapping[str, Any]]) -> Mapping[str, Any]:
+    """The context counter one lane is charged to, by the id that lane declares."""
+    for key in raw.get("counters") or ():
+        if key in gates:
+            return gates[key]
+    return {}
+
+
+def parse_lane(
+    name: str,
+    raw: Mapping[str, Any],
+    gate: Mapping[str, Any],
+    activity: tuple[int, int] = (0, 0),
+) -> LaneFacts:
+    """One lane as policy describes it, plus what it is holding right now.
+
+    The activity pair does not come from `gate`. A gate tallies `active`, `active_primary` and
+    `active_subagents` per counter, and three lanes share the one counter, so the snapshot cannot
+    answer "how many long requests are running" at any depth -- only the in-flight registry knows
+    which lane a request arrived on. Reading the gate's `active` as a lane's would have been the
+    same mistake in a shape that looks plausible.
+
+    What the gate *does* answer is the lane's ceiling, and `request_limit` is the counter's own
+    published number rather than a default the board asserts when nobody says otherwise.
+    """
+    active, queued = activity
     return LaneFacts(
         name=name,
         alias=str(raw.get("alias", name)),
@@ -80,30 +138,30 @@ def parse_lane(name: str, raw: dict[str, Any], counters: dict[str, Any]) -> Lane
         reservation=as_int(raw.get("reservation")),
         active=active,
         queued=queued,
-        limit=limit if limit else 16,
+        limit=as_int(gate.get("request_limit")),
         exclusive=bool(raw.get("exclusive")),
-        counters=tuple(raw.get("counters") or ()),
+        counters=tuple(str(key) for key in (raw.get("counters") or ())),
     )
 
 
-def parse_pool(payload: dict[str, Any]) -> PoolFacts:
+def parse_pool(payload: Mapping[str, Any]) -> PoolFacts:
     """The shared in-flight allowance.
 
-    The budget is read from the context counter's declared limit rather than assumed to be one of
-    the lanes' windows: three lanes reserve against one pool, and reading the biggest window as the
-    budget would understate how full it is by more than half.
+    The budget comes from the context counter's `context_budget`, not from any lane's window:
+    three lanes reserve against one pool, and reading the widest window as the budget would
+    understate how full it is by more than half.
+
+    `estimated` is left false here because no counter reports it. Whether the reservation in force
+    is an accounting fact or a character-derived guess is a property of the requests currently
+    holding it, so `merge_facts` sets it once the request table is known -- see that function.
     """
-    counters = payload.get("counters") or {}
-    budget = _first_number(counters, "context:budget", "budget", "context_budget")
-    if not budget:
-        # Older proxies report the snapshot under different names; fall back to the policy block
-        # rather than showing zero, but only if the number is actually there.
-        budget = as_int((payload.get("policy") or {}).get("context_budget"))
-    reserved = _first_number(counters, "context:reserved", "reserved_context", "reserved")
-    estimated = _first_bool(counters, "estimated", "context:estimated")
-    limit = _first_number(counters, "concurrent_limit", "limit:concurrent")
-    return PoolFacts(budget=budget, reserved=reserved, estimated=estimated,
-                     concurrent_limit=limit or 16)
+    gate = pool_gate(payload)
+    return PoolFacts(
+        budget=as_int(gate.get("context_budget")),
+        reserved=as_int(gate.get("reserved_context")),
+        estimated=False,
+        concurrent_limit=as_int(gate.get("request_limit")) or 16,
+    )
 
 
 def parse_eviction(payload: dict[str, Any]) -> EvictionFacts:
@@ -157,9 +215,6 @@ def merge_facts(base: DashboardModel, payload: dict[str, Any]
     counter and a counter that really is zero look the same (M26).
     """
     lanes_raw = payload.get("lanes") or {}
-    counters = payload.get("counters") or {}
-    lanes = {name: parse_lane(name, raw, counters)
-             for name, raw in sorted(lanes_raw.items()) if isinstance(raw, dict)}
     missing = list(str(name) for name in (payload.get("missing") or ()))
 
     table = parse_inflight(payload)
@@ -175,8 +230,28 @@ def merge_facts(base: DashboardModel, payload: dict[str, Any]
         totals = table.totals.as_mapping()
         missing.extend(table.missing)
 
+    # Counted from the rows rather than read from a counter, because the counter is shared and the
+    # lane is not. When the table is unavailable these are the same stale rows the card will draw,
+    # so the gauge and the table disagree with each other in exactly the same direction instead of
+    # one of them silently refreshing to zero.
+    activity = lane_activity(requests)
+    gates = counters_of(payload, "context")
+    lanes = {name: parse_lane(name, raw, gate_for(raw, gates), activity.get(name, (0, 0)))
+             for name, raw in sorted(lanes_raw.items()) if isinstance(raw, Mapping)}
+
+    pool = parse_pool(payload)
+    if requests:
+        # A reservation is priced from a character-derived estimate on every remote lane and from
+        # the engine's own count on a local one, and the difference is invisible in the number.
+        # Whether the pool's fill is measured or guessed is therefore a property of what is in it
+        # right now, which is why it is settled here and not inside `parse_pool`.
+        pool = dataclasses.replace(
+            pool,
+            estimated=any("engine_id" not in (lanes_raw.get(row.lane) or {}) for row in requests),
+        )
+
     return base.merged(
-        pool=parse_pool(payload),
+        pool=pool,
         lanes=lanes or base.lanes,
         images=parse_eviction(payload),
         services=merge_services(base.services, parse_services(payload)),
@@ -188,17 +263,23 @@ def merge_facts(base: DashboardModel, payload: dict[str, Any]
     ), tuple(missing)
 
 
-def _first_number(mapping: dict[str, Any], *names: str) -> int:
-    for name in names:
-        if name in mapping:
-            return as_int(mapping[name])
-    return 0
+def lane_activity(requests) -> dict[str, tuple[int, int]]:
+    """How many of a lane's requests hold capacity, and how many are still queued for it.
 
-
-def _first_bool(mapping: dict[str, Any], *names: str) -> bool:
-    for name in names:
-        if name in mapping:
-            return bool(mapping[name])
-    return False
+    Admitted and streaming are the two states in which a request is holding a permit, so they are
+    `active`; waiting and retrying are both a request that wants one it does not have, so they are
+    `queued`. `unknown` counts as queued: a state this board has no word for is a request whose
+    permit it cannot see, and guessing either way would put a number on the gauge that the table
+    below it does not support.
+    """
+    held = {"admitted", "streaming"}
+    tally: dict[str, list[int]] = {}
+    for row in requests:
+        active, _queued = tally.setdefault(row.lane, [0, 0])
+        if row.state in held:
+            tally[row.lane][0] += 1
+        else:
+            tally[row.lane][1] += 1
+    return {lane: (counts[0], counts[1]) for lane, counts in tally.items()}
 
 

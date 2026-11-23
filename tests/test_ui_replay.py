@@ -34,15 +34,26 @@ from ui import units  # noqa: E402
 
 FIXTURE = Path(__file__).parent / "fixtures" / "proxy_healthz.json"
 
+#: The one context counter in this plan. Spelled rather than discovered because the tests below
+#: address a value inside it, and "the counter named after the model pool" is the fact they mean.
+COUNTER = "context:nrp/Qwen3.8 Flash Next"
 
-def _payload(**overrides):
+
+def _payload(*overrides):
+    """The scenario report, with values replaced by ``((path, to, key), value)`` pairs.
+
+    Paths are tuples, not dotted strings. A counter id is ``context:nrp/Qwen3.8 Flash Next``, which
+    contains a dot, so a dotted-path helper would walk into a key that has never existed, add it,
+    and leave the real value untouched -- and the test that then asserted "the frame moved" would
+    have been passing on some *other* difference. That is how this helper first read, and the
+    falsifiability case below is the only reason it would not have stayed that way silently.
+    """
     doc = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    for path, value in overrides.items():
+    for path, value in overrides:
         node = doc
-        parts = path.split(".")
-        for part in parts[:-1]:
+        for part in path[:-1]:
             node = node[part]
-        node[parts[-1]] = value
+        node[path[-1]] = value
     return doc
 
 
@@ -54,7 +65,7 @@ class ReplayPaintsReportData(unittest.TestCase):
 
     def test_changing_the_counter_changes_the_frame(self):
         before = self._render(_payload())
-        after = self._render(_payload(**{"counters.context:reserved": 330000}))
+        after = self._render(_payload((("counters", COUNTER, "reserved_context"), 330_000)))
         self.assertNotEqual(before, after, "the frame ignores its input")
         self.assertIn("330,000 / 332,500", after)
         self.assertNotIn("226,410", after)
@@ -101,11 +112,23 @@ class TheModelBridgeIsHonest(unittest.TestCase):
         props = board.props_from_model(model_from_report(_payload())[0])
         self.assertAlmostEqual(props.capacity_frac, 0.6809, places=4)
         self.assertEqual([row[0] for row in props.lanes], ["long", "primary", "subagent"])
-        # A bare `/healthz` payload carries no request table, so the card gets no rows. This used to
-        # assert the opposite -- that `requests` fell back to the mockup's fixture, which was the
-        # pending work standing in for a result. Now that `/inflight` exists the fallback is gone,
-        # and its absence is what this pins: nothing on the board may be filled in from the mockup.
-        self.assertEqual(props.requests, ())
+        # The report carries a request table, so the card has rows. What this pins is that they are
+        # the report's rows and not the mockup's: the fixture's nine begin with a `long` request
+        # labelled 9f0c, and no request in this report carries that label.
+        self.assertEqual(len(props.requests), 7)
+        self.assertNotIn("9f0c", [row[1] for row in props.requests])
+        self.assertEqual({row[0] for row in props.requests}, {"long", "sub"})
+
+    def test_a_report_without_a_table_paints_no_rows_rather_than_the_mockup(self):
+        sys.path.insert(0, str(ROOT / "dashboard"))
+        import board
+        from ui.replay import model_from_report
+
+        doc = _payload()
+        del doc["inflight"]
+        props = board.props_from_model(model_from_report(doc)[0])
+        self.assertEqual(props.requests, (),
+                         "a placeholder stood in for a fact the report did not carry")
 
     def test_a_report_with_a_table_paints_that_table_and_no_other(self):
         sys.path.insert(0, str(ROOT / "dashboard"))
