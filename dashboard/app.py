@@ -24,8 +24,10 @@ from pathlib import Path  # noqa: E402
 
 import ansi
 import board
+from ui.app import live as live_poll
 from ui.app.overlay import UIState, dispatch  # noqa: E402
 from ui.glyph.tier import NF_G, PLAIN_G
+from ui.model import messages
 from ui.model.messages import Resized  # noqa: E402
 from ui.replay import model_from_report  # noqa: E402
 from ui.shell import (
@@ -155,7 +157,14 @@ class Screen:
         self.stream.flush()
 
 
-def run(tier, drain=False, quiet=False, out=None, props=None):
+def run(tier, drain=False, quiet=False, out=None, props=None, live=None):
+    """Drive the board.
+
+    `live` is a `ui.app.live.LiveBoard` already loaded with its sources. When it is absent the frame
+    is painted from `props`, which is what the mockup and the golden frames do; when it is present
+    the props come from the model the poll loop folds, and the first frame is painted before any
+    source has answered -- an empty board that says so, rather than a delay before anything appears.
+    """
     stream = out or sys.stdout
     screen = Screen(stream)
     resize = os.pipe()
@@ -184,6 +193,8 @@ def run(tier, drain=False, quiet=False, out=None, props=None):
     def on_message(message):
         """Translate a message into an action; the return value is what may skip a paint."""
         nonlocal want_refresh
+        if isinstance(message, messages.SourceRead):
+            return live.apply(message.reading)
         if isinstance(message, loop.Keypress):
             key = message.text
             if key == "\x1b" and ui.overlays.showing:
@@ -216,7 +227,9 @@ def run(tier, drain=False, quiet=False, out=None, props=None):
                 nonlocal previous, want_refresh
                 cols, rows = term_size(screen.fd)
                 cv = frame(cols, rows, tier, draining=ui.modes.on("drain") or drain,
-                           quiet=quiet, refused=ui.modes.shown, props=props)
+                           quiet=quiet, refused=ui.modes.shown,
+                           props=board.props_from_model(live.model) if live is not None
+                           else props)
                 # A layout change cannot trust the stored grid: every coordinate the diff compares
                 # against may have moved. A paint change can, which is what keeps a ticking counter
                 # at a few hundred bytes instead of a full redraw.
@@ -228,8 +241,11 @@ def run(tier, drain=False, quiet=False, out=None, props=None):
                     screen.write(ansi.paint(cv, previous))
                 previous = cv
 
-            driver = loop.Loop(wait=loop.TerminalEvents(stdin_fd, resize[0]),
-                               on_message=on_message, paint=paint)
+            terminal = loop.TerminalEvents(stdin_fd, resize[0])
+            # A live board waits on its sources' own deadlines; the mockup blocks forever, which is
+            # the M5 property the golden frames are measured against and must not silently change.
+            waiter = (live_poll.Poller(live, terminal) if live is not None else terminal)
+            driver = loop.Loop(wait=waiter, on_message=on_message, paint=paint)
             # The first frame is not caused by anything; it is the reason the program is running.
             driver.submit(Resized(*term_size(screen.fd)))
             driver.flush()
@@ -258,6 +274,10 @@ def main(argv=None):
     ap.add_argument("--replay", metavar="REPORT",
                     help="paint from a captured proxy report instead of the static fixtures; "
                          "proves the data path end to end without needing a running stack")
+    ap.add_argument("--live", metavar="REPORT",
+                    help="drive the board for real from the file the probe rewrites, polling it on "
+                         "the published cadence; the one mode that repaints because something "
+                         "changed rather than because the file was read at start-up")
     ap.add_argument("--snapshot", metavar="COLSxROWS",
                     help="print one frame at this size and exit (no terminal needed)")
     ap.add_argument("--format", choices=("text", "ansi", "json"), default="text")
@@ -297,7 +317,15 @@ def main(argv=None):
         print("dashboard: stdout is not a terminal; use --snapshot COLSxROWS",
               file=sys.stderr)
         return 2
-    return run(args.tier, drain=args.drain, quiet=args.quiet, props=replayed)
+
+    live_board = None
+    if args.live:
+        # Named rather than shadowing `board`, which is this program's painting module.
+        from ui.source.proxy import ProxySource
+
+        live_board = live_poll.LiveBoard((ProxySource(Path(args.live)),))
+    return run(args.tier, drain=args.drain, quiet=args.quiet, props=replayed,
+               live=live_board)
 
 
 if __name__ == "__main__":

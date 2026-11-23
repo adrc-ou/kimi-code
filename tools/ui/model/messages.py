@@ -168,3 +168,23 @@ class ModeChanged(Message):
     @property
     def affects(self) -> Affects:
         return "layout"
+
+
+@dataclasses.dataclass(frozen=True)
+class SourceRead(Message):
+    """One source answered a poll.
+
+    Carries the reading rather than the facts, so the fold stays in `ui.app.live` and this module
+    keeps being a vocabulary instead of a second place where policy is interpreted.
+
+    `affects` is the pessimistic answer, and the reason it is pessimistic is the same as for every
+    other message here: a handler that returns nothing would otherwise be indistinguishable from a
+    handler that forgot to say. `ui.app.live.LiveBoard.apply` returns the real reach -- usually
+    `none`, which is what keeps a board polling four sources a second from painting once a second.
+    """
+
+    reading: Any = None
+
+    @property
+    def affects(self) -> Affects:
+        return "paint"

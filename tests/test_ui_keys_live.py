@@ -12,13 +12,16 @@ appeared" is the operator's observation and `modes.on("drain")` is only our infe
 """
 
 import fcntl
+import json
 import os
 import pty
 import re
 import select
+import shutil
 import signal
 import struct
 import sys
+import tempfile
 import termios
 import time
 import unittest
@@ -49,6 +52,11 @@ def _drain(fd, timeout=1.5):
 class KeysReachTheApp(unittest.TestCase):
     COLS, ROWS = 160, 48
 
+    #: What the child is started with. A method rather than a constant so a subclass can point the
+    #: same harness at a different mode without reimplementing the pty.
+    def argv(self):
+        return ["--tier", "nerd"]
+
     def setUp(self):
         pid, fd = pty.fork()
         if pid == 0:
@@ -56,7 +64,7 @@ class KeysReachTheApp(unittest.TestCase):
             try:
                 os.execvp(  # noqa: S606  (our own app, fixed argv, no shell)
                     sys.executable,
-                    [sys.executable, str(ROOT / "dashboard" / "app.py"), "--tier", "nerd"])
+                    [sys.executable, str(ROOT / "dashboard" / "app.py"), *self.argv()])
             except OSError:
                 os._exit(127)
         self.pid, self.fd = pid, fd
@@ -64,6 +72,16 @@ class KeysReachTheApp(unittest.TestCase):
         opening = _drain(self.fd, 3.0)
         self.plain = ANSI.sub("", opening.decode("utf-8", "replace"))
         self.assertIn("CAPACITY", self.plain, "the board did not paint on start")
+
+    def wait_idle(self, seconds=1.0):
+        """Drain until the child goes quiet, which is how "it has caught up" is observed."""
+        out = bytearray()
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            chunk = _drain(self.fd, 0.25)
+            if chunk:
+                out += chunk
+        return ANSI.sub("", bytes(out).decode("utf-8", "replace"))
 
     def tearDown(self):
         # `os.kill(0, SIGKILL)` means "kill my process group", and the group is the test runner.
@@ -135,6 +153,82 @@ class KeysReachTheApp(unittest.TestCase):
                 return                        # reaped; tearDown sees pid still set but harmless
             time.sleep(0.1)
         self.fail("q did not end the app")
+
+
+FIXTURES = Path(__file__).parent / "fixtures"
+COUNTER = "context:nrp/Qwen3.8 Flash Next"
+FIRST = "76,288 / 332,500"
+
+
+@unittest.skipUnless(hasattr(os, "forkpty"), "needs a pty")
+class TheLiveBoardReactsToTheReport(KeysReachTheApp):
+    """The process repaints because a fact changed, which no other test in here can show.
+
+    Every other frame test hands a painter a value and asks what it drew. This one starts the
+    program against a file, rewrites the file behind it, and reads the terminal. It is therefore the
+    only test that would notice a poll loop that never starts, a source pointed at the wrong path, a
+    fold that reports `none` when something did move, or a repaint that happens but writes bytes
+    nobody can see.
+
+    Assertions are on the two figures that must trade places, never on a substring that appears in
+    both frames: checking only that the new number arrived would pass against a program that
+    repainted the old one.
+    """
+
+    def setUp(self):
+        storage = tempfile.TemporaryDirectory()
+        self.addCleanup(storage.cleanup)
+        self.report = Path(storage.name) / "report.json"
+        shutil.copy(FIXTURES / "proxy_report_captured.json", self.report)
+        super().setUp()
+
+    def argv(self):
+        return ["--tier", "nerd", "--live", str(self.report)]
+
+    def revise(self, **counters):
+        doc = json.loads(self.report.read_text(encoding="utf-8"))
+        doc["counters"][COUNTER].update(counters)
+        self.report.write_text(json.dumps(doc), encoding="utf-8")
+
+    def test_a_changed_reservation_reaches_the_screen(self):
+        self.assertIn(FIRST, self.plain, "the first poll never reached the frame")
+        self.revise(reserved_context=111_111)
+        changed = self.wait_idle(3.0)
+        # A correct repaint emits only the cells that moved, so it is not a readable frame and must
+        # not be asserted on as one -- the assertion that matters here is that *some* bytes went out
+        # without the operator touching a key. Then Ctrl-L forces the whole grid back so the new
+        # figure can be read in one piece.
+        self.assertTrue(changed.strip(), "the file changed and the screen did not")
+        full = self.press("\x0c", wait=1.5)
+        self.assertIn("111,111 / 332,500", full)
+        self.assertNotIn("76,288", full, "the old figure survived into the new frame")
+
+    def test_an_unchanged_file_costs_no_frames(self):
+        """The poll wakes the process; only a change may wake the screen.
+
+        Two and a half seconds is more than twice the source's published interval, so a board that
+        repainted on every poll would emit several frames here and this assertion would fail. A
+        board that polls and correctly concludes nothing moved emits about nothing.
+        """
+        self.assertIn(FIRST, self.plain)
+        quiet = self.wait_idle(2.5)
+        self.assertLess(len(quiet), 256,
+                        f"the idle board wrote {len(quiet)} bytes; it should write none")
+
+    def test_a_report_that_vanishes_alarms_and_keeps_the_last_numbers(self):
+        """The alarm has to reach the screen, not just the model.
+
+        A derived condition nobody renders is a private diary entry, and this is the failure the
+        card exists for: the file the board reads disappears, which is the one state where an
+        idle-looking dashboard is actively lying about an idle stack.
+        """
+        self.assertIn(FIRST, self.plain)
+        self.report.unlink()
+        self.wait_idle(2.0)
+        full = self.press("\x0c", wait=1.5)
+        self.assertNotIn("0 / 0", full, "a missing file was rendered as an empty pool")
+        self.assertIn("no report yet", full, "the board went blind quietly")
+        self.assertIn("ALARMS  1", full, "the alarm never reached the card")
 
 
 if __name__ == "__main__":

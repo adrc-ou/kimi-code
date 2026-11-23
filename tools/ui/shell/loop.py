@@ -92,12 +92,20 @@ class TerminalEvents:
         self.resize_fd = resize_fd
         self.closed = False
 
-    def __call__(self) -> Message | None:
-        """Block until there is a message. Returns None only when there is nothing to report."""
+    def __call__(self, timeout: float | None = None) -> Message | None:
+        """Block until there is a message. Returns None only when there is nothing to report.
+
+        `timeout` defaults to none, and that default is the point of this class. The only caller
+        that passes a deadline is the live board, and it does so to poll *sources* -- which M5
+        permits because a source cannot push -- never to refresh the view. What keeps that from
+        re-opening the hole the deleted timer left is that a wake-up on timeout produces a
+        `SourceRead` whose fold usually returns `none`, so the deadline wakes the process and the
+        absence of a change keeps the frame.
+        """
         if self.closed:
             return None
         try:
-            ready, _, _ = self._select.select([self.stdin_fd, self.resize_fd], [], [])
+            ready, _, _ = self._select.select([self.stdin_fd, self.resize_fd], [], [], timeout)
         except (OSError, InterruptedError):
             # EINTR from a signal we have not drained is still "something happened"; treating it as
             # no-message would drop the wake-up, and treating it as an error would quit the board

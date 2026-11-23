@@ -173,3 +173,15 @@ class SourceLoop:
     def cadence(self) -> tuple[tuple[str, float, str], ...]:
         """(name, seconds, why) for every source -- the published cost of the interface."""
         return tuple((s.name, s.interval, s.reason) for s in self.sources)
+
+    def next_due(self, now: float | None = None) -> float:
+        """The earliest instant any source will next accept a poll, or `now` if one is due.
+
+        Asked for by `ui.app.live.Poller` so the terminal wait can sleep exactly that long and no
+        longer. A deadline computed any other way -- a fixed tick, a constant -- is the deleted idle
+        timer coming back with a new name, because it wakes the process on a schedule that has
+        nothing to do with when the sources said they would be ready.
+        """
+        instant = now if now is not None else time.monotonic()
+        return max(instant, min(self._due[s.name] for s in self.sources)) \
+            if self.sources else instant
