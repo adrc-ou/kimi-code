@@ -917,14 +917,19 @@ def d_lanes(cv, x, y, w, h, g, p):
         meter_group(cv, ix, row,
                     [(n, held, cap) for n, (held, cap) in reserved.items()], iw)
         row += len(LANES)
+    # The pool the lanes share is the same allowance the CAPACITY card reports, so it is read from
+    # the pair rather than restated here. Two cards each holding their own copy of a budget is how
+    # the board ends up contradicting itself across one gutter.
+    pool_budget = p.capacity[1] if p.capacity else 332_500
     for line, col in (
         (_pack(iw - 2, ("conversation 41a2   63 turns   1.24M in / 318k out   12 evictions",
                         "conversation 41a2   63 turns   1.24M / 318k",
                         "conversation 41a2   63 turns", "conv 41a2")), VIO),
         (_pack(iw, ("agent opens on long   main lane holds 965,536 worst case",
                     "agent opens on long   exclusive at 350k", "agent opens on long")), DIM),
-        (_pack(iw, ("counters shared by all three lanes   332,500 in flight in total",
-                    "one shared pool: 332,500 tokens in flight", "shared pool 332,500")), FAINT),
+        (_pack(iw, (f"counters shared by all three lanes   {pool_budget:,} in flight in total",
+                    f"one shared pool: {pool_budget:,} tokens in flight",
+                    f"shared pool {pool_budget:,}")), FAINT),
         (_pack(iw, ("alone at full size: no   rate window 180,000 out/min",
                     "rate window 180,000 out/min", "180k out/min")), FAINT),
         (_pack(iw, ("subagent ceiling 5   set by the tightest provider rule",

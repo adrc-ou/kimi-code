@@ -327,5 +327,27 @@ class TheCapacityFiguresAreNotReconstructed(unittest.TestCase):
         self.assertIn("166,250 / 332,500", board.draw_board(160, 48, NF_G, p=same_frac).plain())
         self.assertIn("1,662,500 / 3,325,000", board.draw_board(160, 48, NF_G, p=other).plain())
 
+class TheLanesCardSharesThePoolsNumber(unittest.TestCase):
+    """The LANES footer named a budget of its own, next to the CAPACITY card naming one.
+
+    Two cards each holding a copy of the same allowance is how a board contradicts itself across
+    one gutter, and the golden grids cannot see it: on the mock path both copies are 332,500, so
+    every frame matches forever while a live board with a different provider shows two different
+    numbers for one pool.
+    """
+
+    def frame(self, capacity):
+        import board
+        from ui.glyph.tier import NF_G
+
+        return board.draw_board(160, 48, NF_G, p=dataclasses.replace(
+            board.props_from_fixtures(), capacity=capacity)).plain()
+
+    def test_the_lanes_pool_line_follows_the_reported_budget(self):
+        out = self.frame((123_456, 999_999))
+        self.assertIn("one shared pool: 999,999 tokens in flight", out)
+        self.assertNotIn("one shared pool: 332,500", out,
+                         "the card still carries its own allowance")
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
