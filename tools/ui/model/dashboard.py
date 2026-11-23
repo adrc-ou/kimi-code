@@ -123,6 +123,11 @@ class InFlight:
     runs_alone: bool = False
     recovery_id: str = ""
     prompt_chars: int = 0
+    #: What this request was actually charged against the shared pool, which is its own estimate
+    #: plus its output clamp capped by the lane's worst case -- not the lane's worst case. Carried
+    #: because the per-lane figure the LANES meter wants is only reachable by summing these, and a
+    #: board that reads `LaneFacts.reservation` instead would show every lane maxed out.
+    reservation: int = 0
 
     def age(self, now: float) -> float:
         return max(0.0, now - self.started)
@@ -280,6 +285,24 @@ class DashboardModel:
     @property
     def outstanding_alarms(self) -> tuple[Alarm, ...]:
         return tuple(a for a in self.alarms if a.outstanding)
+
+    def lane_held(self) -> Mapping[str, int]:
+        """Tokens each lane is holding right now, summed from the requests that hold them.
+
+        Derived rather than stored, like `by_conversation`, so it cannot disagree with the table it
+        is a view of: there is no per-lane reservation figure anywhere in the proxy's reply, because
+        three lanes share one counter and only the request rows know which lane they arrived on.
+
+        Requests in `waiting` are excluded. A queued request has *asked* for a permit and not been
+        given one, so its price is not against the pool yet -- counting it would report capacity
+        reserved that no generation is using, and the lane meters would disagree with the pool
+        gauge beside them.
+        """
+        held: dict[str, int] = {}
+        for row in self.requests:
+            if row.state in ("admitted", "streaming"):
+                held[row.lane] = held.get(row.lane, 0) + row.reservation
+        return held
 
     def lane(self, name: str) -> LaneFacts | None:
         return self.lanes.get(name)

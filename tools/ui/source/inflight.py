@@ -117,6 +117,7 @@ def parse_row(row: Any) -> tuple[InFlight | None, tuple[str, ...]]:
         started=now() - age,
         bytes_in=as_int(row.get("bytes_in")),
         tokens_est=as_int(row.get("estimate")),
+        reservation=as_int(row.get("reservation")),
         tokens_out=as_int(row.get("output_tokens")),
         first_token=(now() - header_ms / 1000.0) if header_ms else None,
         retries=max(0, attempts - 1),

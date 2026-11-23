@@ -425,6 +425,45 @@ class TheCounterVocabularyIsTheRealOne(unittest.TestCase):
         self.assertFalse(without_table.pool.estimated)
 
 
+class PerLaneHoldingsReconcileWithThePool(unittest.TestCase):
+    """Summing each lane's live reservations must equal the figure the counter reports.
+
+    This is arithmetic the proxy performs, not a convention: a gate adds the exact price it admitted
+    a request at, and releases the same number. So if the board's per-lane view and its pool gauge
+    disagree, one of them is reading the wrong field -- and the mistake available here is a subtle
+    and plausible one, because `LaneFacts.reservation` sounds like what a lane holds but is what a
+    lane could at most hold.
+
+    The fixture was inconsistent with this when the view was first written: its counter total summed
+    bare estimates while each row carried estimate + output clamp, so the two disagreed by the
+    clamps of five requests.
+    """
+
+    def test_the_held_total_is_the_reserved_figure(self):
+        model, _missing = src.merge_facts(base_model(), payload())
+        held = model.lane_held()
+        self.assertEqual(sum(held.values()), model.pool.reserved)
+        self.assertEqual(set(held), {"long", "subagent"})
+
+    def test_a_queued_request_is_not_counted_as_holding_capacity(self):
+        from ui.model.dashboard import CorrelationKey, InFlight
+
+        base = DashboardModel(pool=src.parse_pool(payload()), lanes={})
+        base = base.merged(requests=(
+            InFlight(key=CorrelationKey("a", 1), lane="long", state="streaming", started=0.0,
+                     reservation=1000),
+            InFlight(key=CorrelationKey("b", 1), lane="long", state="waiting", started=0.0,
+                     reservation=5000),
+            InFlight(key=CorrelationKey("c", 1), lane="subagent", state="retrying", started=0.0,
+                     reservation=700)))
+        self.assertEqual(dict(base.lane_held()), {"long": 1000},
+                         "a request that has not been admitted has spent nothing")
+
+    def test_the_lane_ceiling_is_not_mistaken_for_what_a_lane_holds(self):
+        model, _missing = src.merge_facts(base_model(), payload())
+        self.assertNotEqual(model.lane_held().get("long", 0), model.lane("long").reservation)
+        self.assertLess(model.lane_held().get("long", 0), model.lane("long").reservation)
+
 if __name__ == "__main__":
     unittest.main()
 
