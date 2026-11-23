@@ -32,7 +32,8 @@ import helpers  # noqa: E402
 
 helpers.add_tools_to_path()
 
-from ui.model.dashboard import DashboardModel  # noqa: E402
+from ui.model.dashboard import DashboardModel, PoolFacts  # noqa: E402
+from ui.source import base, inflight  # noqa: E402
 from ui.source import proxy as src  # noqa: E402
 from ui.source.base import Reading, Source, SourceLoop  # noqa: E402
 
@@ -113,12 +114,16 @@ class AbsenceIsNotZero(unittest.TestCase):
         "0 of 0" as though it were an accounting fact, and the fix is to surface key-level absence
         too. Until then this test at least fails loudly if someone starts defaulting it to a number
         that looks like headroom.
+
+        The one absence it does name is the request table, because a bare `/healthz` reply never
+        carried one. A report written by the probe does, and `test_ui_inflight` exercises that path
+        against a live proxy.
         """
         doc = payload()
         del doc["counters"]["context:budget"]
         merged, missing = src.merge_facts(base_model(), doc)
         self.assertEqual(merged.pool.budget, 0)
-        self.assertEqual(missing, ())
+        self.assertEqual(missing, ("inflight",))
 
     def test_the_projector_records_fields_the_payload_lack(self):
         import importlib.util
@@ -223,6 +228,116 @@ class SchedulingIsBounded(unittest.TestCase):
         name, seconds, reason = loop.cadence()[0]
         self.assertEqual((name, seconds), ("ok", 1.0))
         self.assertTrue(reason, "every interval states why it is that length")
+
+
+class InflightTableReads(unittest.TestCase):
+    """The per-request table, and the four ways it can fail to arrive.
+
+    `rows == ()` and `unusable` are the two answers that must never be confused: the first is the
+    proxy saying nothing is in flight, the second is the proxy not saying. A board that reads the
+    second as the first reports a healthy idle stack straight through an outage.
+    """
+
+    def block(self, *rows, **fields):
+        document = {"count": len(rows), "requests": list(rows), "totals": {}}
+        document.update(fields)
+        return {"inflight": document}
+
+    def row(self, **fields):
+        document = {"id": "a1b2c3d4", "lane": "long", "state": "streaming",
+                    "age_seconds": 3.0, "estimate": 1200, "bytes_in": 4096,
+                    "attempts": 1, "prompt": "9f0c31aa", "depth": 4}
+        document.update(fields)
+        return document
+
+    def test_no_block_at_all_is_recorded_rather_than_rendered_empty(self):
+        table = inflight.parse_inflight({})
+        self.assertFalse(table.known)
+        self.assertEqual(table.unusable, "absent from report")
+        self.assertEqual(table.rows, ())
+
+    def test_a_probe_that_reported_its_failure_keeps_the_reason(self):
+        table = inflight.parse_inflight({"inflight": {"error": "URLError: refused"}})
+        self.assertEqual(table.unusable, "URLError: refused")
+
+    def test_an_empty_table_is_a_known_answer_and_a_true_idle(self):
+        table = inflight.parse_inflight(self.block())
+        self.assertTrue(table.known)
+        self.assertEqual(table.rows, ())
+        self.assertEqual(table.waiting, 0)
+
+    def test_a_state_the_writer_invented_is_not_mapped_onto_its_nearest_neighbour(self):
+        table = inflight.parse_inflight(self.block(self.row(state="draining")))
+        self.assertEqual(table.rows[0].state, inflight.UNKNOWN)
+
+    def test_a_row_missing_what_makes_it_a_row_is_dropped_naming_what_was_missing(self):
+        table = inflight.parse_inflight(self.block(self.row(), {"id": "x"}))
+        self.assertEqual(len(table.rows), 1, "the good row survives")
+        self.assertIn("inflight.lane", table.missing)
+        self.assertIn("inflight.state", table.missing)
+
+    def test_a_count_that_disagrees_with_the_rows_is_reported_not_silently_trusted(self):
+        table = inflight.parse_inflight(self.block(self.row(), count=7))
+        self.assertTrue(any("count" in name for name in table.missing))
+
+    def test_durations_become_ages_on_the_readers_own_clock(self):
+        table = inflight.parse_inflight(self.block(self.row(age_seconds=12.5)))
+        self.assertAlmostEqual(table.rows[0].age(base.now()), 12.5, delta=0.5)
+
+    def test_a_status_is_absent_rather_than_two_hundred(self):
+        self.assertIsNone(inflight.parse_inflight(self.block(self.row())).rows[0].status)
+        self.assertEqual(
+            inflight.parse_inflight(self.block(self.row(status=503))).rows[0].status, 503
+        )
+
+    def test_the_first_attempt_of_a_request_is_zero_retries(self):
+        rows = inflight.parse_inflight(
+            self.block(self.row(attempts=1), self.row(attempts=3))
+        ).rows
+        self.assertEqual([row.retries for row in rows], [0, 2])
+
+    def test_the_waits_arrive_as_seconds_and_stay_separate(self):
+        row = inflight.parse_inflight(
+            self.block(self.row(permit_wait_ms=1500, rate_wait_ms=250))
+        ).rows[0]
+        self.assertEqual((row.permit_wait, row.rate_wait), (1.5, 0.25))
+
+    def test_waiting_rows_are_counted_for_the_board_that_says_waiting_not_idle(self):
+        table = inflight.parse_inflight(
+            self.block(self.row(state="waiting"), self.row(state="streaming"))
+        )
+        self.assertEqual(table.waiting, 1)
+
+    def test_lifetime_totals_come_across_under_their_own_names(self):
+        table = inflight.parse_inflight(
+            self.block(self.row(), totals={"admitted": 18, "retried": 2,
+                                          "completed": 15, "failed": 1})
+        )
+        self.assertEqual(table.totals, inflight.RequestTotals(18, 2, 15, 1))
+        self.assertEqual(table.totals.as_mapping()["retried"], 2)
+
+    def test_a_table_that_arrives_replaces_the_one_the_model_had(self):
+        from ui.model.dashboard import CorrelationKey, InFlight
+
+        stale = DashboardModel(
+            pool=PoolFacts(budget=0, reserved=0), lanes={},
+            requests=(InFlight(key=CorrelationKey("old", 1), lane="long",
+                               state="streaming", started=0.0),))
+        merged, missing = src.merge_facts(stale, self.block(self.row()))
+        self.assertEqual(len(merged.requests), 1)
+        self.assertEqual(merged.requests[0].prompt_digest, "9f0c31aa")
+        self.assertNotIn("inflight", missing)
+
+    def test_a_table_that_does_not_arrive_leaves_the_previous_rows_and_says_so(self):
+        from ui.model.dashboard import CorrelationKey, InFlight
+
+        held = DashboardModel(
+            pool=PoolFacts(budget=0, reserved=0), lanes={},
+            requests=(InFlight(key=CorrelationKey("old", 1), lane="long",
+                               state="streaming", started=base.now()),))
+        merged, missing = src.merge_facts(held, {"lanes": {}, "counters": {}})
+        self.assertEqual(merged.requests, held.requests)
+        self.assertIn("inflight", missing)
 
 
 if __name__ == "__main__":

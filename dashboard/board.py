@@ -19,6 +19,7 @@ import math
 import os
 import pathlib
 import sys
+import time
 from dataclasses import dataclass
 
 # Transitional, and deleted when step 1 finishes. The colour and character truth this board
@@ -35,6 +36,7 @@ if _TOOLS not in sys.path:
 # Colour and character truth now lives in ui.chroma and ui.glyph; the drawing primitives still live
 # in canvas, which step 1 empties. Names are imported explicitly rather than by star, so a reader
 # can tell which layer a figure comes from (M2, M11).
+from ui import units  # noqa: E402
 from ui.app.registry import CardDef, build  # noqa: E402
 from ui.chroma.math import budget_ink, mix, pressure  # noqa: E402
 from ui.chroma.theme import THEME  # noqa: E402
@@ -239,6 +241,70 @@ def _selected_modules():
     return out
 
 
+#: The proxy's state words, in the form the table has room for. `waiting` is true of a request
+#: that has not started, `queued` is what an operator would call it, and `unknown` is a state the
+#: proxy invented after this board was written -- shown rather than mapped onto its neighbour.
+PHASE_WORDS = {"waiting": "queued", "unknown": "unreadable"}
+
+
+def row_colour(row, fill: float) -> str:
+    """Which colour a table row takes, from the same two facts the row is made of.
+
+    Colour carries meaning here and nothing else (M19): a row is red because it is out of room or
+    because it is being retried, and the two are distinguishable by the phase beside them.
+    """
+    if row.state == "unknown":
+        return RED
+    if row.state == "retrying":
+        return ORG
+    if row.state == "waiting":
+        return AMB
+    if fill >= 0.95:
+        return RED
+    if fill >= 0.70:
+        return AMB
+    if row.state == "admitted":
+        return ACC
+    return GRN
+
+
+def request_rows(model, at: float | None = None) -> tuple:
+    """The IN FLIGHT table, as the shape `d_requests` already draws.
+
+    Ordered by how close each request is to its lane's ceiling, which is the card's existing rule:
+    the row an operator would act on is the one about to run out of room, and a table that can only
+    show four of nine has to pick them that way.
+
+    A row's identity is the four characters of its prompt label, not its request id, because the
+    key exists to let a drill-down group a turn's requests and is noise in a summary. A request
+    that introduced no prompt -- a continuation, or a body the proxy could not read -- falls back
+    to its own id, so the column is never blank and two such rows never look like one.
+    """
+    instant = time.monotonic() if at is None else at
+    rows = []
+    for row in model.requests:
+        lane = model.lane(row.lane)
+        ceiling = lane.max_input if lane else 0
+        carried = (
+            f"{units.compact(row.tokens_est)}/{units.compact(ceiling)}" if ceiling else units.BLANK
+        )
+        fraction = (row.tokens_est / ceiling) if ceiling else 0.0
+        since = None if row.first_token is None else max(0.0, instant - row.first_token)
+        rows.append(
+            (
+                units.lane_tag(row.lane),
+                row.key.label() or row.request_id[-4:],
+                PHASE_WORDS.get(row.state, row.state),
+                units.duration(row.age(instant)),
+                carried,
+                fraction,
+                units.per_second(row.tokens_out, since),
+                row_colour(row, fraction),
+            )
+        )
+    return tuple(sorted(rows, key=lambda item: -item[5]))
+
+
 def props_from_model(model) -> BoardProps:
     """Board props derived from live facts rather than from the mock fixtures.
 
@@ -246,11 +312,9 @@ def props_from_model(model) -> BoardProps:
     painters never learn whether they are drawing a captured payload or a live one, so the code path
     an operator sees in a replay test is the code path that runs for real.
 
-    Several fields are deliberately left at the fixtures. `/healthz` has no per-request view, and a
-    table of in-flight requests must come from the new `/inflight` endpoint rather than be invented
-    here; `calm_*` is presentation, not state. `tests/test_ui_replay.py` asserts which fields this
-    function is responsible for, so a later reader cannot tell whether a placeholder is pending work
-    or finished work.
+    `calm_*` is presentation, not state, and stays with the fixtures. `tests/test_ui_replay.py`
+    asserts which fields this function is responsible for, so a later reader cannot tell whether a
+    placeholder is pending work or finished work.
     """
     fixtures = props_from_fixtures()
     lanes = tuple(
@@ -261,6 +325,7 @@ def props_from_model(model) -> BoardProps:
         fixtures,
         capacity_frac=(model.pool.reserved / model.pool.budget) if model.pool.budget else 0.0,
         lanes=lanes or fixtures.lanes,
+        requests=request_rows(model),
         images=model.images,
         # Image counters are the one live figure the throughput card shows today.
         calm_quiet=fixtures.calm_quiet,

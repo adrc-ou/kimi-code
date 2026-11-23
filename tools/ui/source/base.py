@@ -22,6 +22,65 @@ from typing import Any
 STALE_AFTER = 10.0
 
 
+def now() -> float:
+    """The one clock the source layer converts against. Sources report durations, not instants."""
+    return time.monotonic()
+
+
+def as_int(value: Any) -> int:
+    """Coerce a reported number to an int, treating anything unparseable as absent.
+
+    Living at the bottom of the layer because every source reads a JSON document somebody else
+    owns, and each one needs the same answer to "the field is a string / a float / null / gone".
+    Zero is the fallback and it is a deliberate one: the callers that must not guess record
+    the gap in `missing` rather than relying on this to signal it.
+    """
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value)
+    if isinstance(value, str):
+        try:
+            return int(value.replace(",", "").strip())
+        except ValueError:
+            return 0
+    return 0
+
+
+def as_float(value: Any) -> float:
+    """`as_int` for durations, where truncating 0.4s to 0 would report an instant as a no-op."""
+    if isinstance(value, bool):
+        return 0.0
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value.strip())
+        except ValueError:
+            return 0.0
+    return 0.0
+
+
+def as_optional_int(value: Any) -> int | None:
+    """Keep `None` a separate answer from `0`.
+
+    A request that has not been given a status yet and a request that was answered `200` are both
+    expressible here, and collapsing them is the exact substitution M26 forbids.
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value)
+    try:
+        return int(str(value).strip())
+    except ValueError:
+        return None
+
+
 @dataclasses.dataclass(frozen=True)
 class Reading:
     """One attempt at a source. `ok` and `value` stay separate: a failed poll has a shape."""

@@ -182,6 +182,7 @@ def clean_counters() -> None:
     """Return the shared enforcement objects to a known-empty state."""
     PROXY.enforcement.sync(POLICY)
     PROXY.recovery = PROXY.RecoveryTracker()
+    PROXY.inflight = PROXY.InFlightRegistry()
     for ledger in PROXY.enforcement.ledgers.values():
         ledger.bookings.clear()
         ledger.committed = 0
@@ -329,6 +330,8 @@ class RequestValidationTests(unittest.TestCase):
             {
                 ("GET", "/healthz"),
                 ("HEAD", "/healthz"),
+                ("GET", "/inflight"),
+                ("HEAD", "/inflight"),
                 ("POST", "/{lane}/v1/chat/completions"),
                 ("GET", "/{lane}/v1/models"),
                 ("HEAD", "/{lane}/v1/models"),
@@ -1471,7 +1474,7 @@ class ChatRouteTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(clean_counters)
         self.sent = []
 
-        async def capture(_request, lane, body, _started, _inbound, _cost, _reservation):
+        async def capture(_request, lane, body, _started, _inbound, _cost, _reservation, _prompt):
             self.sent.append((lane, json.loads(body)))
             return PROXY.web.Response(text="ok")
 
@@ -2072,7 +2075,10 @@ class PromptArchiveTests(unittest.IsolatedAsyncioTestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-        async def deliver(_request, _lane, _body, _started, _inbound, _cost, _reservation):
+        self.passed = []
+
+        async def deliver(_request, _lane, _body, _started, _inbound, _cost, _reservation, prompt):
+            self.passed.append(prompt)
             return PROXY.web.Response(text="ok")
 
         patcher = patch.object(PROXY, "forward_chat", deliver)
@@ -2123,6 +2129,45 @@ class PromptArchiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertRegex(line, r"time=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}")
         self.assertIn(f"file={self.HOST_DIR}/{files[0].name}", line, "the host path is printed")
         self.assertIn(prompt, line)
+
+    async def test_every_request_of_a_turn_gets_the_same_label(self):
+        """The board groups a turn's requests by this label, so it must outlive the archive.
+
+        Only the first request of a turn writes a file, because the rest re-send a prompt the
+        archive already holds. A label returned only on the way to writing would therefore group
+        one request out of every turn -- exactly the opposite of what a grouping key is for.
+        """
+        turn = [
+            {"role": "system", "content": "You are an agent."},
+            {"role": "user", "content": "Explain the retry loop"},
+        ]
+        await self.send(turn)
+        files = sorted(self.directory.iterdir())
+
+        await self.send(turn + [{"role": "assistant", "content": "It re-attempts unpermitted."}])
+        self.assertEqual(
+            sorted(self.directory.iterdir()), files, "the rest of a turn files nothing"
+        )
+
+        first, follow_on = self.passed
+        self.assertIsNotNone(first)
+        self.assertEqual(first, follow_on, "one turn is one group")
+
+        next_turn = turn + [
+            {"role": "assistant", "content": "It re-attempts unpermitted."},
+            {"role": "user", "content": "Now the eviction rule"},
+        ]
+        await self.send(next_turn)
+        self.assertEqual(len(self.passed), 3)
+        self.assertNotEqual(self.passed[2], first, "a new prompt is a new group")
+        self.assertEqual(self.passed[2][1], first[1] + 2, "and it sits deeper in the history")
+
+    async def test_a_prompt_that_is_not_archived_still_arrives_labelled(self):
+        """A reminder-only request has no group to join, and says so by being absent."""
+        await self.send(
+            [{"role": "user", "content": f"{PROXY.REMINDER_TAG} nothing new here"}]
+        )
+        self.assertEqual(self.passed, [None])
 
     async def test_the_stdout_summary_is_truncated_and_stays_on_one_line(self):
         prompt = "the first line\n" + "x" * 200
@@ -2672,7 +2717,7 @@ class ImageEvictionPipelineTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(clean_counters)
         self.forwarded = []
 
-        async def capture(_request, lane, body, _started, inbound, cost, reservation):
+        async def capture(_request, lane, body, _started, inbound, cost, reservation, _prompt):
             self.forwarded.append((body, inbound, cost, reservation))
             return PROXY.web.Response(text="ok")
 
@@ -3267,5 +3312,320 @@ class EvictionObservabilityTests(unittest.TestCase):
         self.assertEqual(line, "images_evicted lane=long images=1 forced=0 seen=3 pending=2")
 
 
+class LiveRequestStateTests(unittest.TestCase):
+    """The four words the board shows for a request, and the figures beside them.
+
+    These are built from ``Attempt`` objects directly rather than driven through the proxy,
+    because the transitions are a function of what an attempt says, and a fake that re-enacted
+    the retry loop here would be testing the fake.
+    """
+
+    def live(self, **fields):
+        arguments = {
+            "request_id": "abcd1234",
+            "lane": "long",
+            "started": 100.0,
+            "reservation": 965_536,
+            "estimate": 900_000,
+            "bytes_in": 2048,
+        }
+        arguments.update(fields)
+        return PROXY.LiveRequest(**arguments)
+
+    def test_a_request_that_has_not_reached_the_wire_is_waiting(self):
+        self.assertEqual(self.live().state, "waiting")
+        self.assertEqual(self.live(attempt=PROXY.Attempt(), attempts=1).state, "waiting")
+
+    def test_a_request_holding_a_permit_is_admitted(self):
+        attempt = PROXY.Attempt(dispatched=True, admission_ms=12)
+        self.assertEqual(self.live(attempt=attempt, attempts=1).state, "admitted")
+
+    def test_a_request_with_headers_out_is_streaming(self):
+        attempt = PROXY.Attempt(response=SimpleNamespace(), dispatched=True)
+        self.assertEqual(self.live(attempt=attempt, attempts=1).state, "streaming")
+
+    def test_a_request_between_attempts_is_not_shown_holding_a_permit_it_has_returned(self):
+        failed = PROXY.Attempt(dispatched=True, failure="transport_error", admission_ms=30)
+        self.assertEqual(self.live(attempt=failed, attempts=1).state, "waiting")
+        self.assertEqual(self.live(attempt=failed, attempts=2).state, "retrying")
+
+    def test_a_status_the_client_would_read_as_an_error_is_not_admitted(self):
+        for status in (429, 500):
+            with self.subTest(status=status):
+                attempt = PROXY.Attempt(dispatched=True, status=status)
+                self.assertEqual(self.live(attempt=attempt, attempts=1).state, "waiting")
+
+    def test_a_stalled_stream_is_not_shown_as_streaming(self):
+        attempt = PROXY.Attempt(response=SimpleNamespace(), dispatched=True, stalled=True)
+        self.assertEqual(self.live(attempt=attempt, attempts=1).state, "waiting")
+
+    def test_the_report_carries_durations_because_instants_do_not_cross_a_boot(self):
+        # The board runs on the host and this runs in a container: two monotonic clocks with no
+        # shared origin. An elapsed duration is the same number in both processes.
+        row = self.live(started=100.0).report(now=103.5)
+        self.assertEqual(row["age_seconds"], 3.5)
+        self.assertNotIn("started", row)
+
+    def test_a_prompt_arrives_as_a_label_and_never_as_text(self):
+        digest = "e3b0c44298fc1c149afbf4c8996fb924" + "27ae41e4649b934ca495991b7852b855"
+        row = self.live(prompt=digest, depth=7, prompt_chars=5000).report(now=100.0)
+        self.assertEqual(row["prompt"], digest[:8])
+        self.assertEqual(row["depth"], 7)
+        self.assertEqual(row["prompt_chars"], 5000)
+        self.assertNotIn(digest, json.dumps(row))
+
+
+class InFlightAccountingTests(unittest.TestCase):
+    """Queue time is counted once, however many attempts a request needed."""
+
+    def registry(self):
+        return PROXY.InFlightRegistry(clock=lambda: 0.0)
+
+    def open(self, registry):
+        return registry.open(
+            request_id="r1",
+            lane="long",
+            started=0.0,
+            reservation=1000,
+            estimate=900,
+            bytes_in=1024,
+            prompt=None,
+            recovery_id="rec",
+        )
+
+    def test_an_attempt_in_flight_counts_its_wait_once(self):
+        registry = self.registry()
+        live = self.open(registry)
+        attempt = PROXY.Attempt(admission_ms=400)
+        registry.note_attempt(live, attempt, 1)
+        self.assertEqual(live.report(0.0)["permit_wait_ms"], 400)
+
+    def test_banking_an_attempt_twice_does_not_double_it(self):
+        registry = self.registry()
+        live = self.open(registry)
+        attempt = PROXY.Attempt(admission_ms=400, dispatched=True)
+        registry.note_attempt(live, attempt, 1)
+        registry.note_outcome(live, attempt)
+        registry.note_outcome(live, attempt)
+        self.assertEqual(live.report(0.0)["permit_wait_ms"], 400)
+
+    def test_every_attempt_of_a_retry_adds_its_own_wait(self):
+        registry = self.registry()
+        live = self.open(registry)
+        first = PROXY.Attempt(admission_ms=400, dispatched=True, failure="transport_error")
+        registry.note_attempt(live, first, 1)
+        registry.note_outcome(live, first)
+        second = PROXY.Attempt(admission_ms=120, dispatched=True)
+        registry.note_attempt(live, second, 2)
+        self.assertEqual(live.report(0.0)["permit_wait_ms"], 520)
+
+    def test_rate_backoff_adds_up_separately_from_the_permit_queue(self):
+        # Two different waits with two different causes: a full context pool and an exhausted
+        # per-minute allowance. Added together they would say "queueing" and hide which to fix.
+        registry = self.registry()
+        live = self.open(registry)
+        registry.note_rate_wait(live, 1.5)
+        registry.note_rate_wait(live, 0.25)
+        registry.note_attempt(live, PROXY.Attempt(admission_ms=400), 1)
+        row = live.report(0.0)
+        self.assertEqual(row["rate_wait_ms"], 1750)
+        self.assertEqual(row["permit_wait_ms"], 400)
+
+    def test_the_registry_stays_bounded_without_losing_the_newest_rows(self):
+        registry = PROXY.InFlightRegistry(clock=lambda: 0.0, capacity=2)
+        for index in range(4):
+            registry.open(
+                request_id=f"r{index}",
+                lane="long",
+                started=0.0,
+                reservation=1,
+                estimate=1,
+                bytes_in=1,
+                prompt=None,
+                recovery_id="",
+            )
+        self.assertEqual([row["id"] for row in registry.snapshot()["requests"]], ["r2", "r3"])
+
+    def test_a_request_that_never_dispatched_is_counted_as_unserved(self):
+        registry = self.registry()
+        live = self.open(registry)
+        registry.note_attempt(live, PROXY.Attempt(admission_ms=5), 1)
+        registry.close(live)
+        totals = registry.snapshot()["totals"]
+        self.assertEqual((totals["admitted"], totals["completed"], totals["failed"]), (1, 0, 1))
+
+    def test_closing_twice_counts_a_request_once(self):
+        registry = self.registry()
+        live = self.open(registry)
+        registry.note_attempt(live, PROXY.Attempt(dispatched=True), 1)
+        registry.close(live)
+        registry.close(live)
+        totals = registry.snapshot()["totals"]
+        self.assertEqual((totals["completed"], totals["failed"]), (1, 0))
+
+    def test_only_a_request_that_needed_a_second_attempt_counts_as_retried(self):
+        registry = self.registry()
+        for index, attempts in ((0, 1), (1, 2)):
+            live = registry.open(
+                request_id=f"r{index}",
+                lane="long",
+                started=0.0,
+                reservation=1,
+                estimate=1,
+                bytes_in=1,
+                prompt=None,
+                recovery_id="",
+            )
+            live.attempts = attempts
+            registry.note_outcome(live, PROXY.Attempt(dispatched=True))
+            registry.close(live)
+        self.assertEqual(registry.snapshot()["totals"]["retried"], 1)
+
+
+class InFlightReportTests(unittest.IsolatedAsyncioTestCase):
+    """A row exists while the proxy is serving, and vanishes when it stops holding capacity."""
+
+    def setUp(self):
+        reset_policy_state()
+        clean_counters()
+        self.addCleanup(clean_counters)
+        self.policy = PROXY.current_policy()
+        self.lane = self.policy.lanes["subagent"]
+
+    def request(self, closing=False):
+        transport = SimpleNamespace(is_closing=lambda: closing)
+        return SimpleNamespace(
+            method="POST",
+            content_type="application/json",
+            transport=transport,
+            app={PROXY.CLIENT: SimpleNamespace()},
+            headers={},
+        )
+
+    def cost(self):
+        return PROXY.Cost(input=100, output=self.lane.output_clamp)
+
+    async def report(self):
+        return json.loads((await PROXY.inflight_report(None)).body)
+
+    async def serve(self, attempts, snapshots, started=None):
+        """Drive one request through ``forward_chat`` with a stand-in for the wire.
+
+        The stand-in mutates and returns the ambient ``Attempt``, which is the real
+        ``stream_attempt``'s contract, so the row is built from the same object the completion log
+        line is. Only the ``attempts``-th call reaches a permit: the ones before it fail the way a
+        pre-dispatch retry does, which is what makes the retry loop run.
+        """
+        calls = {"count": 0}
+
+        async def fake_attempt(_request, _session, lane, _body, _number, reservation):
+            calls["count"] += 1
+            attempt = PROXY.ACTIVE_ATTEMPT.get()
+            if calls["count"] < attempts:
+                return PROXY.Attempt(retry_after=0.0, failure="transport_error")
+            async with PROXY.admission(lane, PROXY.enforcement, reservation):
+                attempt.admission_ms = 5 * calls["count"]
+                attempt.dispatched = True
+                snapshots.append((await self.report())["requests"])
+            attempt.response = SimpleNamespace()
+            snapshots.append((await self.report())["requests"])
+            return attempt
+
+        with patch.object(PROXY, "stream_attempt", fake_attempt):
+            return await PROXY.forward_chat(
+                self.request(),
+                self.lane,
+                b"{}",
+                time.monotonic() if started is None else started,
+                b"{}",
+                self.cost(),
+            )
+
+    async def test_a_request_is_listed_while_served_and_absent_afterwards(self):
+        snapshots = []
+        self.assertIsNotNone(await self.serve(1, snapshots))
+
+        rows = snapshots[0]
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["lane"], "subagent")
+        self.assertEqual(row["state"], "admitted")
+        self.assertEqual(row["reservation"], self.lane.reservation)
+        self.assertEqual(row["estimate"], 100)
+        self.assertEqual(row["attempts"], 1)
+        self.assertGreaterEqual(row["age_seconds"], 0.0)
+
+        # The same request after its headers came back reads differently, and nothing else moved.
+        self.assertEqual(snapshots[1][0]["state"], "streaming")
+
+        after = await self.report()
+        self.assertEqual(after["requests"], [])
+        self.assertEqual(after["count"], 0)
+        self.assertEqual(after["totals"]["completed"], 1)
+
+    async def test_a_request_cancelled_before_service_is_never_listed(self):
+        with self.assertRaises(asyncio.CancelledError):
+            await PROXY.forward_chat(
+                self.request(closing=True),
+                self.lane,
+                b"{}",
+                time.monotonic(),
+                b"{}",
+                self.cost(),
+            )
+        report = await self.report()
+        self.assertEqual(report["count"], 0)
+        self.assertEqual(report["totals"]["admitted"], 0)
+
+    async def test_a_retry_reports_the_attempt_number_and_every_wait_so_far(self):
+        snapshots = []
+        await self.serve(2, snapshots)
+
+        row = snapshots[0][0]
+        self.assertEqual(row["attempts"], 2)
+        self.assertEqual(row["state"], "admitted")
+        # The first attempt failed before admission, so the only permit wait to report is the
+        # second one's -- which is 5ms multiplied by the attempt number, and the test pins that
+        # figure rather than the helper's arithmetic.
+        self.assertEqual(row["permit_wait_ms"], 10)
+        self.assertEqual(snapshots[1][0]["state"], "streaming")
+        self.assertEqual((await self.report())["totals"]["retried"], 1)
+
+    async def test_the_reply_names_no_request_body_and_no_credential(self):
+        snapshots = []
+        await self.serve(1, snapshots)
+        raw = json.dumps(snapshots[0])
+        for never in (INTERNAL_TOKEN, "authorization", "Authorization", "b64_json"):
+            self.assertNotIn(never, raw)
+        self.assertNotIn("prompt_text", snapshots[0][0])
+        self.assertEqual(
+            sorted(snapshots[0][0]),
+            sorted(
+                [
+                    "age_seconds",
+                    "attempts",
+                    "bytes_in",
+                    "depth",
+                    "estimate",
+                    "failure",
+                    "header_ms",
+                    "id",
+                    "lane",
+                    "output_tokens",
+                    "permit_wait_ms",
+                    "prompt",
+                    "prompt_chars",
+                    "prompt_tokens",
+                    "rate_wait_ms",
+                    "recovery",
+                    "reservation",
+                    "retry_after",
+                    "runs_alone",
+                    "stalled",
+                    "state",
+                    "status",
+                ]
+            ),
+        )
 if __name__ == "__main__":
     unittest.main()

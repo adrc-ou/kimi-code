@@ -112,6 +112,17 @@ class InFlight:
     rate_wait: float = 0.0
     permit_wait: float = 0.0
     prompt_digest: str = ""
+    # What the drill-down answers when the top-level row's age alone does not explain a stall.
+    # These are all facts the proxy observed about the current attempt, carried rather than
+    # re-derived, because the board has no way to infer that a request was refused a permit
+    # because it ran alone from anything else on screen.
+    request_id: str = ""
+    status: int | None = None
+    failure: str | None = None
+    stalled: bool = False
+    runs_alone: bool = False
+    recovery_id: str = ""
+    prompt_chars: int = 0
 
     def age(self, now: float) -> float:
         return max(0.0, now - self.started)
@@ -288,3 +299,19 @@ def empty() -> DashboardModel:
 
 def is_sequence(value: Any) -> bool:
     return isinstance(value, Sequence) and not isinstance(value, (str, bytes))
+
+
+def merge_services(
+    existing: tuple[ServiceFacts, ...], incoming: tuple[ServiceFacts, ...]
+) -> tuple[ServiceFacts, ...]:
+    """Update services by name, keeping the order they were first seen in.
+
+    Two sources report services -- Compose names the containers, the proxy names the policy and any
+    local engine -- and a board that polled both on a timer would otherwise accumulate a fresh copy
+    of every entry on every pass. Replacing by name is what makes the merge idempotent, and
+    idempotence is what lets one call serve both the first read and the hundredth.
+    """
+    merged: dict[str, ServiceFacts] = {item.name: item for item in existing}
+    for item in incoming:
+        merged[item.name] = item
+    return tuple(merged.values())

@@ -18,7 +18,6 @@ different statements, and only one of them is safe to show in red.
 from __future__ import annotations
 
 import json
-import time
 from pathlib import Path
 from typing import Any
 
@@ -28,8 +27,10 @@ from ui.model.dashboard import (
     LaneFacts,
     PoolFacts,
     ServiceFacts,
+    merge_services,
 )
-from ui.source.base import Reading, Source
+from ui.source.base import Reading, Source, as_int
+from ui.source.inflight import parse_inflight
 
 
 class ProxySource(Source):
@@ -73,10 +74,10 @@ def parse_lane(name: str, raw: dict[str, Any], counters: dict[str, Any]) -> Lane
         alias=str(raw.get("alias", name)),
         model=str(raw.get("model", "")),
         provider=str(raw.get("provider", "")),
-        context=_as_int(raw.get("context")),
-        max_input=_as_int(raw.get("max_input")),
-        output_clamp=_as_int(raw.get("output_clamp")),
-        reservation=_as_int(raw.get("reservation")),
+        context=as_int(raw.get("context")),
+        max_input=as_int(raw.get("max_input")),
+        output_clamp=as_int(raw.get("output_clamp")),
+        reservation=as_int(raw.get("reservation")),
         active=active,
         queued=queued,
         limit=limit if limit else 16,
@@ -97,7 +98,7 @@ def parse_pool(payload: dict[str, Any]) -> PoolFacts:
     if not budget:
         # Older proxies report the snapshot under different names; fall back to the policy block
         # rather than showing zero, but only if the number is actually there.
-        budget = _as_int((payload.get("policy") or {}).get("context_budget"))
+        budget = as_int((payload.get("policy") or {}).get("context_budget"))
     reserved = _first_number(counters, "context:reserved", "reserved_context", "reserved")
     estimated = _first_bool(counters, "estimated", "context:estimated")
     limit = _first_number(counters, "concurrent_limit", "limit:concurrent")
@@ -110,11 +111,11 @@ def parse_eviction(payload: dict[str, Any]) -> EvictionFacts:
     stats = payload.get("stats") or {}
     config = payload.get("image_eviction") or {}
     return EvictionFacts(
-        seen=_as_int(stats.get("images_seen")),
-        pending=_as_int(stats.get("images_pending")),
-        evicted=_as_int(stats.get("images_evicted")),
-        forced_rereads=_as_int(stats.get("images_forced")),
-        bytes_freed=_as_int(stats.get("image_bytes_freed")),
+        seen=as_int(stats.get("images_seen")),
+        pending=as_int(stats.get("images_pending")),
+        evicted=as_int(stats.get("images_evicted")),
+        forced_rereads=as_int(stats.get("images_forced")),
+        bytes_freed=as_int(stats.get("image_bytes_freed")),
         enabled=bool(config.get("enabled", True)),
     )
 
@@ -146,8 +147,10 @@ def merge_facts(base: DashboardModel, payload: dict[str, Any]
               ) -> tuple[DashboardModel, tuple[str, ...]]:
     """Fold one report into the model, leaving fields the report does not carry untouched.
 
-    Merge rather than replace: `/healthz` has no per-request view, so wholesale replacement would
-    erase the in-flight table on every poll and the board would flicker between two states.
+    Merge rather than replace: the board's model also holds what no proxy endpoint knows -- the
+    session facts the launcher wrote, the services Compose reported, the modules' own surfaces --
+    and wholesale replacement would erase whichever source did not answer this poll, so the board
+    would flicker between two states depending on which file was read last.
 
     Returns the model *and* the expected fields the payload did not carry. The second value is why
     the signature is a tuple: a caller that ignores it is choosing to render a board where a missing
@@ -157,37 +160,38 @@ def merge_facts(base: DashboardModel, payload: dict[str, Any]
     counters = payload.get("counters") or {}
     lanes = {name: parse_lane(name, raw, counters)
              for name, raw in sorted(lanes_raw.items()) if isinstance(raw, dict)}
-    missing = tuple(str(name) for name in (payload.get("missing") or ()))
+    missing = list(str(name) for name in (payload.get("missing") or ()))
+
+    table = parse_inflight(payload)
+    if not table.known:
+        # The rows stay as they were rather than clearing to an empty table. An empty table is the
+        # board saying "nothing is in flight", which is a different and less true statement than
+        # "the proxy stopped telling us"; the last known rows keep aging on the reader's own clock,
+        # so a stalled view announces itself instead of posing as an idle one.
+        missing.append("inflight")
+        requests, totals = base.requests, base.totals
+    else:
+        requests = table.rows
+        totals = table.totals.as_mapping()
+        missing.extend(table.missing)
+
     return base.merged(
         pool=parse_pool(payload),
         lanes=lanes or base.lanes,
         images=parse_eviction(payload),
-        services=(base.services if base.services else ()) + parse_services(payload),
+        services=merge_services(base.services, parse_services(payload)),
         alarms=base.alarms,
-        totals=base.totals,
+        requests=requests,
+        waiting=tuple(row.key for row in requests if row.state == "waiting"),
+        totals=totals,
         latency=base.latency,
-    ), missing
-
-
-def _as_int(value: Any) -> int:
-    if isinstance(value, bool):
-        return 0
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float):
-        return int(value)
-    if isinstance(value, str):
-        try:
-            return int(value.replace(",", "").strip())
-        except ValueError:
-            return 0
-    return 0
+    ), tuple(missing)
 
 
 def _first_number(mapping: dict[str, Any], *names: str) -> int:
     for name in names:
         if name in mapping:
-            return _as_int(mapping[name])
+            return as_int(mapping[name])
     return 0
 
 
@@ -198,5 +202,3 @@ def _first_bool(mapping: dict[str, Any], *names: str) -> bool:
     return False
 
 
-def now() -> float:
-    return time.monotonic()

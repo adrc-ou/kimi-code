@@ -30,6 +30,8 @@ import helpers  # noqa: E402
 
 helpers.add_tools_to_path()
 
+from ui import units  # noqa: E402
+
 FIXTURE = Path(__file__).parent / "fixtures" / "proxy_healthz.json"
 
 
@@ -99,10 +101,50 @@ class TheModelBridgeIsHonest(unittest.TestCase):
         props = board.props_from_model(model_from_report(_payload())[0])
         self.assertAlmostEqual(props.capacity_frac, 0.6809, places=4)
         self.assertEqual([row[0] for row in props.lanes], ["long", "primary", "subagent"])
-        # In-flight rows need /inflight, which does not exist yet. Asserting the fallback makes that
-        # pending work visible instead of letting a placeholder look like a result.
-        self.assertTrue(props.requests,
-                        "requests falls back to fixtures; replace when /inflight lands")
+        # A bare `/healthz` payload carries no request table, so the card gets no rows. This used to
+        # assert the opposite -- that `requests` fell back to the mockup's fixture, which was the
+        # pending work standing in for a result. Now that `/inflight` exists the fallback is gone,
+        # and its absence is what this pins: nothing on the board may be filled in from the mockup.
+        self.assertEqual(props.requests, ())
+
+    def test_a_report_with_a_table_paints_that_table_and_no_other(self):
+        sys.path.insert(0, str(ROOT / "dashboard"))
+        import board
+        from ui.replay import model_from_report
+
+        captured = json.loads(
+            (Path(__file__).parent / "fixtures" / "proxy_report_captured.json").read_text()
+        )
+        props = board.props_from_model(model_from_report(captured)[0])
+        self.assertEqual(
+            [(row[0], row[2]) for row in props.requests],
+            [("sub", "queued"), ("long", "streaming")],
+            "the rows are the proxy's, in the short words the table has room for",
+        )
+        # Ordered by how near each row is to its own lane's ceiling, not by arrival: the subagent's
+        # small estimate fills a larger share of a 55,808-token lane than the long request's larger
+        # one does of a 900,000-token lane, and the row an operator would act on is the first one.
+        self.assertGreater(props.requests[0][5], props.requests[1][5])
+        self.assertTrue(all(row[3] != units.BLANK for row in props.requests))
+
+    def test_the_captured_report_is_a_real_one(self):
+        """A fixture transcribed by hand can only ever confirm the transcriber's reading.
+
+        This one came off a live proxy, so the assertion worth having is that it parses with every
+        expected field present: the field names in it are evidence about the program, not about
+        what someone expected the program to say.
+        """
+        sys.path.insert(0, str(ROOT / "dashboard"))
+        from ui.replay import model_from_report
+
+        captured = json.loads(
+            (Path(__file__).parent / "fixtures" / "proxy_report_captured.json").read_text()
+        )
+        _model, missing = model_from_report(captured)
+        self.assertEqual(
+            missing, ("engines",),
+            "only a local engine is absent, which a remote-only plan genuinely has none of",
+        )
 
     def test_a_zero_budget_does_not_divide_by_zero(self):
         sys.path.insert(0, str(ROOT / "dashboard"))

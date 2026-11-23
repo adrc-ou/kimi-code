@@ -60,11 +60,16 @@ class SuiteShape(unittest.TestCase):
 
     def test_every_test_file_actually_collects_tests(self):
         """A module-level import error turns a file into zero tests, and a discovery run that
-        matched nothing still exits 0 -- so a silent rename can delete a suite just as quietly."""
+        matched nothing still exits 0 -- so a silent rename can delete a suite just as quietly.
+
+        Async definitions count: a module whose every case drives a coroutine is exactly the file
+        this guard would otherwise wave through while collecting nothing from it.
+        """
         for path in sorted(TESTS.glob("test_*.py")):
             tree = ast.parse(path.read_text(), filename=str(path))
             found = any(
-                isinstance(n, ast.FunctionDef) and n.name.startswith("test_")
+                isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and n.name.startswith("test_")
                 for n in ast.walk(tree))
             self.assertTrue(found, f"{path.name} defines no test functions")
 
