@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""In-network probe: read the proxy's policy endpoint and write one report the host can read.
+"""In-network probe: read the proxy's two operator endpoints and write one report the host can read.
 
 Run inside the compose network, the same way the service check already runs (``compose exec -T
 kimi-agent python3 ... --report /tmp/x.json`` and then ``cp`` out), because the proxy is not
 published to the host and ``tools/compose_hygiene.py`` keeps it that way. This file is staged into
 ``/opt/kimi-runtime/tools`` alongside ``check_services.py``.
+
+Two endpoints, one report: ``/healthz`` for what is in force and ``/inflight`` for what is being
+served under it. They stay separate on the wire -- a healthcheck has no use for a per-request table
+-- and are folded together here so the board has one file to watch rather than two to reconcile.
 
 It deliberately reports rather than interprets: the proxy's ``/healthz`` is the authority on what is
 in force, including the enforcement counters and the eviction statistics the board shows, so the
@@ -19,6 +23,7 @@ import json
 import os
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 DEFAULT_URL = os.environ.get("HARNESS_PROXY_STATS_URL", "http://model-proxy:8080/healthz")
@@ -44,6 +49,30 @@ def fetch(url: str = DEFAULT_URL, token: str = "") -> dict:
     if not isinstance(parsed, dict):
         raise ValueError(f"{url} returned {type(parsed).__name__}, expected an object")
     return parsed
+
+
+def inflight_url(stats_url: str) -> str:
+    """The in-flight endpoint beside the one holding policy.
+
+    Derived rather than configured: the two live on the same origin, and a second URL to set
+    correctly is a second way for a poll to start reading a different proxy than the board's
+    counters came from.
+    """
+    return urllib.parse.urljoin(stats_url, "/inflight")
+
+
+def attach_inflight(report: dict, url: str, token: str) -> dict:
+    """Fold the per-request table into the report, without letting it cost the rest of the poll.
+
+    A failed in-flight read is recorded and the policy counters survive: the board can still say
+    how full the pool is when it cannot say which requests are in it, and blanking the whole
+    report to be consistent about it would hide a working stack behind a partial failure.
+    """
+    try:
+        report["inflight"] = fetch(url, token)
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
+        report["inflight"] = {"error": f"{type(exc).__name__}: {exc}"}
+    return report
 
 
 def project(payload: dict) -> dict:
@@ -79,6 +108,7 @@ def main(argv: list[str] | None = None) -> int:
         report = {"ok": False, "error": f"{type(exc).__name__}: {exc}", "missing": list(WANTED)}
     else:
         report["ok"] = True
+        attach_inflight(report, inflight_url(args.url), token)
 
     target = args.report
     with open(target, "w", encoding="utf-8") as handle:

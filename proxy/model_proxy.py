@@ -609,16 +609,26 @@ def write_dump(
     (destination / name).write_text(request_dump(method, url, headers, body), encoding="utf-8")
 
 
-async def log_prompt(request: web.Request, lane: LanePolicy, body: bytes) -> None:
-    """Archive one qualifying outgoing prompt; never let the archive cost a request."""
+async def log_prompt(
+    request: web.Request, lane: LanePolicy, body: bytes
+) -> tuple[str, int, int] | None:
+    """Archive one qualifying outgoing prompt; never let the archive cost a request.
+
+    Returns the one-way label of this request's prompt -- digest, depth in the history, and the
+    prompt's length -- whether or not the body was new enough to archive, because the caller needs
+    to group the request with the other requests of its turn either way. Computing it here rather
+    than at the caller's request is deliberate: ``prompt_of`` parses the whole body, which for a
+    multimodal request is far too much work to do twice.
+    """
     found = prompt_of(body)
     if found is None:
-        return
+        return None
 
     text, depth = found
     key = hashlib.sha256(f"{depth}\n{text}".encode()).hexdigest()
+    label = (key, depth, len(text))
     if not new_prompt(key):
-        return
+        return label
 
     # The request line and headers describe a call that carries no credential of ours, so
     # they are rebuilt from the inbound request the same way the attempt builds them, with
@@ -643,7 +653,7 @@ async def log_prompt(request: web.Request, lane: LanePolicy, body: bytes) -> Non
         # local filesystem would not take; either way the prompt is worth a log line and
         # nothing more.
         event("prompt_log", lane=lane.name, error=exc)
-        return
+        return label
 
     event(
         "prompt_log",
@@ -656,6 +666,7 @@ async def log_prompt(request: web.Request, lane: LanePolicy, body: bytes) -> Non
         depth=depth,
         key=key[:8],
     )
+    return label
 
 
 def purge_prompt_log() -> int:
@@ -2934,6 +2945,23 @@ async def health(_request: web.Request) -> web.Response:
     )
 
 
+async def inflight_report(_request: web.Request) -> web.Response:
+    """The requests being served right now, for the operator's board.
+
+    Deliberately a separate endpoint rather than another block in `/healthz`: that reply is fetched
+    by Compose's healthcheck on a timer and by the service check, neither of which has any use for
+    a per-request table, and letting a health reply's size vary with load is how a health endpoint
+    stops being cheap to poll.
+
+    Unauthenticated, matching `/healthz`, and reachable only from the agent network. The one piece
+    of request content here is a truncated SHA-256 of the newest user prompt, used as a grouping
+    label; it is the same eight characters the proxy already writes to its own log line, and
+    reversing it would require already knowing the prompt. Prompt text, headers, and credentials
+    are absent by construction -- this handler has no access to the body at all.
+    """
+    return web.json_response(inflight.snapshot())
+
+
 async def models(request: web.Request) -> web.Response:
     authorize_client(request)
     lane = current_policy().lanes[request.match_info["lane"]]
@@ -3043,7 +3071,7 @@ async def chat(request: web.Request) -> web.StreamResponse:
                 request, lane, policy.engines[lane.engine_id], outbound_body
             )
 
-        await log_prompt(request, lane, outbound_body)
+        prompt = await log_prompt(request, lane, outbound_body)
 
         return await forward_chat(
             request,
@@ -3060,6 +3088,7 @@ async def chat(request: web.Request) -> web.StreamResponse:
             min(lane.reservation, estimate + output_budget)
             if lane.engine_id is not None
             else priced_reservation(lane, estimate),
+            prompt,
         )
 
 
@@ -3105,6 +3134,10 @@ class Attempt:
     #: upstream, and a gateway timeout cannot be attributed without that split.
     admission_ms: int | None = None
     header_ms: int | None = None
+    #: Whether this attempt's price was high enough that the provider terms allow it beside
+    #: nothing else. Reported per attempt because it is a property of the price, not of the lane,
+    #: and the in-flight view has to be able to say why a request is alone in an empty pool.
+    runs_alone: bool = False
     #: The headers naming whichever piece of software actually answered an error, taken from the
     #: response rather than inferred from its body.
     hop_headers: dict[str, str] | None = None
@@ -3116,6 +3149,19 @@ class Attempt:
     @property
     def streamed(self) -> bool:
         return self.response is not None
+
+    @property
+    def failed(self) -> bool:
+        """Whether this attempt is one the retry loop must not accept as an answer.
+
+        Named once because two readers need the same judgement -- the loop deciding whether to
+        retry, and the in-flight view deciding whether a request still holds its permit -- and a
+        request that one of them calls failed while the other calls admitted is exactly the
+        disagreement an operator would experience as a lying dashboard.
+        """
+        return bool(
+            self.failure or self.stalled or (self.status is not None and self.status >= 400)
+        )
 
     @property
     def unusable_local_completion(self) -> bool:
@@ -3391,6 +3437,210 @@ class RecoveryTracker:
 
 recovery = RecoveryTracker()
 ACTIVE_ATTEMPT: ContextVar[Attempt | None] = ContextVar("attempt", default=None)
+
+
+@dataclass
+class LiveRequest:
+    """One request the proxy has accepted and not yet answered.
+
+    Nothing here is a second account of what a request is doing. The attempt pointer is the very
+    object the running attempt mutates -- the same ``Attempt`` that produces the completion log
+    line -- so the in-flight view and the log cannot disagree, and there is no parallel progress
+    bookkeeping to drift out of step with the thing it claims to describe.
+
+    Only elapsed durations leave this object, never absolute instants. ``time.monotonic`` is
+    per-boot and the reader runs on the host, so a timestamp would be a number whose meaning
+    depends on which clock measured it; a duration is the same in both processes.
+    """
+
+    request_id: str
+    lane: str
+    started: float
+    reservation: int
+    estimate: int
+    bytes_in: int
+    prompt: str = ""
+    depth: int = 0
+    prompt_chars: int = 0
+    recovery_id: str = ""
+    attempts: int = 0
+    attempt: Attempt | None = None
+    #: Permit and rate waits already paid by attempts that have ended, so a request on its third
+    #: retry reports the queueing it has really suffered rather than only the last wait.
+    permit_wait_ms: int = 0
+    rate_wait_ms: int = 0
+    #: The attempt whose queue time has already been banked into `permit_wait_ms`. Held as an
+    #: identity rather than a flag so that banking is idempotent while the attempt object stays
+    #: readable: a request sitting in backoff is precisely the one whose last failure an operator
+    #: wants to see, so the finished attempt must not be cleared.
+    banked: Attempt | None = None
+    finished: bool = False
+
+    @property
+    def state(self) -> str:
+        """Where this request stands, in the four words the operator is shown.
+
+        A request between attempts reads as it did before the attempt rather than as ``admitted``.
+        Its permit is gone and it is back in the queue, and that is the fact the operator is
+        asking about when the question is why nothing is coming out.
+        """
+        attempt = self.attempt
+        if attempt is None or not attempt.dispatched or attempt.failed:
+            return "retrying" if self.attempts > 1 else "waiting"
+        return "streaming" if attempt.streamed else "admitted"
+
+    @property
+    def total_permit_wait_ms(self) -> int:
+        current = self.attempt.admission_ms if self.attempt is not self.banked else None
+        return self.permit_wait_ms + (current or 0)
+
+    @property
+    def total_rate_wait_ms(self) -> int:
+        return self.rate_wait_ms
+
+    def report(self, now: float) -> dict:
+        attempt = self.attempt
+        return {
+            "id": self.request_id,
+            "lane": self.lane,
+            "age_seconds": round(max(0.0, now - self.started), 3),
+            "state": self.state,
+            "bytes_in": self.bytes_in,
+            "estimate": self.estimate,
+            "reservation": self.reservation,
+            "runs_alone": bool(attempt.runs_alone) if attempt is not None else False,
+            "attempts": self.attempts,
+            "prompt": self.prompt[:8],
+            "depth": self.depth,
+            "prompt_chars": self.prompt_chars,
+            "recovery": self.recovery_id,
+            "permit_wait_ms": self.total_permit_wait_ms,
+            "rate_wait_ms": self.total_rate_wait_ms,
+            "header_ms": attempt.header_ms if attempt is not None else None,
+            "status": attempt.status if attempt is not None else None,
+            "prompt_tokens": attempt.prompt_tokens if attempt is not None else None,
+            "output_tokens": attempt.output_tokens if attempt is not None else None,
+            "stalled": bool(attempt.stalled) if attempt is not None else False,
+            "failure": attempt.failure if attempt is not None else None,
+            "retry_after": attempt.retry_after if attempt is not None else None,
+        }
+
+
+class InFlightRegistry:
+    """The requests being served right now, in arrival order.
+
+    No lock: every mutation happens on the event loop that aiohttp runs the handlers on, and a
+    snapshot is taken between awaits rather than across one. A lock would suggest that a reader
+    could observe a half-applied attempt transition, which cannot happen here and would be a
+    genuine bug if it ever did.
+
+    The capacity bound is a backstop against a leaked registration, not an expected path: an entry
+    that outlives its handler would drop a row from a dashboard, which is the right size of
+    failure, where an unbounded dict is an out-of-memory proxy.
+    """
+
+    def __init__(self, *, clock=time.monotonic, capacity: int = 512) -> None:
+        self.clock = clock
+        self.capacity = capacity
+        self.live: dict[str, LiveRequest] = {}
+        self.admitted = 0
+        #: Requests that needed more than one attempt. Refusals are not counted here: the guard and
+        #: policy counters in `Stats` already record every way a request is turned away, and a
+        #: second tally of the same fact is what would go stale.
+        self.retried = 0
+        self.completed = 0
+        self.failed = 0
+
+    def open(
+        self,
+        *,
+        request_id: str,
+        lane: str,
+        started: float,
+        reservation: int,
+        estimate: int,
+        bytes_in: int,
+        prompt: tuple[str, int, int] | None,
+        recovery_id: str,
+    ) -> LiveRequest:
+        live = LiveRequest(
+            request_id=request_id or secrets.token_hex(4),
+            lane=lane,
+            started=started,
+            reservation=reservation,
+            estimate=estimate,
+            bytes_in=bytes_in,
+            recovery_id=recovery_id,
+        )
+        if prompt is not None:
+            key, depth, chars = prompt
+            live.prompt = key
+            live.depth = depth
+            live.prompt_chars = chars
+        self.live[live.request_id] = live
+        self.admitted += 1
+        while len(self.live) > self.capacity:
+            # Oldest first: the entry that has been live longest is the one most likely to be
+            # stranded, and the freshest rows are the ones an operator is reading.
+            self.live.pop(next(iter(self.live)))
+        return live
+
+    def close(self, live: LiveRequest) -> None:
+        if live.finished:
+            return
+        live.finished = True
+        self.live.pop(live.request_id, None)
+        attempt = live.attempt
+        # A request that ends with nothing on it is a refusal; one that ends with an answer, even
+        # an error the client was given, was served. This is the count the operator needs to tell
+        # "the proxy is turning work away" from "the proxy is slow", which no rate does.
+        if attempt is not None and attempt.dispatched:
+            self.completed += 1
+        else:
+            self.failed += 1
+        if live.attempts > 1:
+            self.retried += 1
+
+    def note_attempt(self, live: LiveRequest, attempt: Attempt, number: int) -> None:
+        live.attempt = attempt
+        live.attempts = number
+
+    def note_rate_wait(self, live: LiveRequest, delay: float) -> None:
+        live.rate_wait_ms += round(delay * 1000)
+
+    def note_outcome(self, live: LiveRequest, attempt: Attempt) -> None:
+        """Record what an attempt turned out to be, and bank the queue time it paid.
+
+        The object the loop acts on is followed rather than the one installed before dispatch,
+        because a transparent retry can produce a different ``Attempt`` than the row was pointing
+        at. Reporting the value the proxy itself judged keeps the row describing the request as it
+        was treated instead of as one mutable object happened to say, and it makes the tally on
+        the way out -- served, or not -- the same fact the retry loop used.
+        """
+        live.attempt = attempt
+        if live.banked is attempt:
+            return
+        live.banked = attempt
+        live.permit_wait_ms += attempt.admission_ms or 0
+
+    def snapshot(self) -> dict:
+        now = self.clock()
+        rows = [live.report(now) for live in self.live.values()]
+        waiting = sum(1 for row in rows if row["state"] == "waiting")
+        return {
+            "count": len(rows),
+            "waiting": waiting,
+            "requests": rows,
+            "totals": {
+                "admitted": self.admitted,
+                "retried": self.retried,
+                "completed": self.completed,
+                "failed": self.failed,
+            },
+        }
+
+
+inflight = InFlightRegistry()
 PERMANENT_STATUSES = frozenset({400, 401, 403, 404, 405, 410, 413, 415, 422})
 TRANSPORT_ERRORS = (TimeoutError, ClientConnectionError, ClientPayloadError)
 
@@ -3438,6 +3688,7 @@ async def stream_attempt(
     queued_at = time.monotonic()
     async with admission(lane, enforcement, reservation):
         outcome.admission_ms = round((time.monotonic() - queued_at) * 1000)
+        outcome.runs_alone = enforcement.price_runs_alone(lane, reservation)
         if lane.engine_id is not None:
             # Re-checked *after* admission, not because before_dispatch forgot to look but because
             # it could not: it runs before this queue, and the wait here is exactly the window in
@@ -3460,7 +3711,7 @@ async def stream_attempt(
             input_bytes=len(body),
             priced_reservation=reservation,
             lane_reservation=lane.reservation,
-            runs_alone=enforcement.price_runs_alone(lane, reservation),
+            runs_alone=outcome.runs_alone,
         )
         sent = time.monotonic()
         try:
@@ -3866,16 +4117,30 @@ async def forward_chat(
     inbound_body: bytes,
     cost: Cost,
     reservation: int | None = None,
+    prompt: tuple[str, int, int] | None = None,
 ) -> web.StreamResponse:
     """Keep retries cancellable and correlated without holding execution capacity in backoff."""
     if request.transport is None or request.transport.is_closing():
         event("client_cancelled", lane=lane.name, attempts=0)
         raise asyncio.CancelledError
     entry = recovery.acquire(lane, body)
+    # Registered after the recovery entry exists so the row can name it, and closed in the same
+    # finally that releases that entry: a request leaves the in-flight view exactly when it stops
+    # holding capacity, so the board can never show a request that is no longer billed.
+    live = inflight.open(
+        request_id=REQUEST_ID.get(),
+        lane=lane.name,
+        started=started,
+        reservation=lane.reservation if reservation is None else reservation,
+        estimate=cost.input,
+        bytes_in=len(inbound_body),
+        prompt=prompt,
+        recovery_id=entry.recovery_id,
+    )
     watcher = asyncio.create_task(watch_disconnect(request, asyncio.current_task()))
     try:
         return await _forward_chat(
-            request, lane, body, started, inbound_body, cost, reservation, entry
+            request, lane, body, started, inbound_body, cost, reservation, entry, live
         )
     except RecoveryActionRequired as exc:
         return web.json_response(
@@ -3898,15 +4163,18 @@ async def forward_chat(
         )
         raise
     finally:
+        inflight.close(live)
         watcher.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await watcher
         recovery.release(entry)
 
 
-async def _forward_chat(request, lane, body, started, inbound_body, cost, reservation, entry):
+async def _forward_chat(
+    request, lane, body, started, inbound_body, cost, reservation, entry, live
+):
     global USAGE_SUPPORTED
-    cost_of_permit = lane.reservation if reservation is None else reservation
+    cost_of_permit = live.reservation
     attempt_number = 0
     session = request.app[CLIENT]
     while True:
@@ -3930,6 +4198,7 @@ async def _forward_chat(request, lane, body, started, inbound_body, cost, reserv
             recovery.end_attempt(entry)
             stats.rate_waits += 1
             delay = enforcement.wait_seconds(lane)
+            inflight.note_rate_wait(live, delay)
             event(
                 "rate_wait",
                 ("lane", "attempt", "delay"),
@@ -3941,6 +4210,7 @@ async def _forward_chat(request, lane, body, started, inbound_body, cost, reserv
             continue
         attempt_number += 1
         progress = Attempt()
+        inflight.note_attempt(live, progress, attempt_number)
         token = ACTIVE_ATTEMPT.set(progress)
         try:
             outcome = await stream_attempt(
@@ -3956,6 +4226,7 @@ async def _forward_chat(request, lane, body, started, inbound_body, cost, reserv
             progress.failure = progress.failure or "interrupted"
             enforcement.settle(lane, bookings, cost, progress if progress.dispatched else None)
             recovery.end_attempt(entry)
+            inflight.note_outcome(live, progress)
             raise
         finally:
             ACTIVE_ATTEMPT.reset(token)
@@ -3964,17 +4235,14 @@ async def _forward_chat(request, lane, body, started, inbound_body, cost, reserv
             lane, bookings, cost, outcome if outcome.dispatched or outcome.streamed else None
         )
         recovery.end_attempt(entry)
+        inflight.note_outcome(live, outcome)
         if outcome.rejected_usage and USAGE_SUPPORTED:
             USAGE_SUPPORTED = False
             stats.usage_unsupported += 1
             body = rewrite_model(inbound_body, request, lane)
             event("usage_reporting_unsupported", note="retrying without stream_options")
             continue
-        failed = (
-            outcome.failure
-            or outcome.stalled
-            or (outcome.status is not None and outcome.status >= 400)
-        )
+        failed = outcome.failed
         if not failed and outcome.streamed:
             recovery.succeed(entry)
             if lane.engine_id is not None:
@@ -4179,6 +4447,7 @@ def create_app() -> web.Application:
     # not publish answers 404 rather than being admitted and failing policy validation.
     lanes = "{lane:" + "|".join(sorted(BASELINE_POLICY.lanes)) + "}"
     app.router.add_get("/healthz", health)
+    app.router.add_get("/inflight", inflight_report)
     app.router.add_post(f"/{lanes}/v1/chat/completions", chat)
     app.router.add_get(f"/{lanes}/v1/models", models)
     return app
