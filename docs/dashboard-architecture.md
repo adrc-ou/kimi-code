@@ -917,6 +917,27 @@ gone.** Until this step the two engines coexist; that is the phase with the most
 re-divergence (M2's point about seams), and the mitigation is that step 7 is one step,
 not a standing arrangement.
 
+### Resuming this work
+
+Verification that must accompany any further change here, in the order that catches the most:
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install -r proxy/requirements.lock   # system python lacks aiohttp
+.venv/bin/python -m unittest discover -s tests     # ~2258 tests; a dependency-free run SKIPS, it does not fail
+(cd tools && ../.venv/bin/python -m ui.audit.golden verify)                  # 28 frames, byte-exact
+(./dashboard/nerd ; ./dashboard/plain)                                        # both registers still paint
+```
+
+Two traps worth knowing before the first edit. Narrowing the unittest filter hides regressions -- a
+`-p` pattern once concealed four of them, including the test that proves a fixed bug cannot return.
+And an import error on `aiohttp` or `yaml` presents as skips rather than as red, so a suite that never
+ran can look green.
+
+Next slice, smallest first, each ending with the goldens byte-identical or a stated reason they
+moved: the `d_lanes` mock budget and footer lines, then `d_throughput`'s totals row (its data is
+already in `model.totals`), then the service-check ages on `d_stack`, then the events ticker. After
+those, step 7d and 7e -- the launcher and the launch flow -- which need a host with Docker.
+
 ### The remaining mock figures, by name
 
 Six of the honesty defects found so far had one shape: a painter held a literal and the board looked
