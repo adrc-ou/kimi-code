@@ -49,8 +49,8 @@ SEPARATION = "separation"  #: two adjacent surfaces that must not merge at a gla
 #: Tier 1 as a table rather than as twenty-three module attributes, so `resolve` can be handed a
 #: palette that is not this one. A name added to `tokens` must be added here or it is unreachable.
 REFERENCE = {name: getattr(_tokens, name) for name in (
-    "ACC", "AMB", "AXIS", "CYA", "DANGER", "DIM", "FAINT", "GRID", "GRID_SOFT", "GRN", "METER_BODY",
-    "METER_GLOW", "ORG", "PAPER", "RED", "ROOMY", "S1", "S2", "S3", "TAB_INK", "TXT",
+    "ACC", "AMB", "AXIS", "CYA", "DANGER", "DIM", "FAINT", "GRID", "GRID_SOFT", "GRN", "MAG",
+    "METER_BODY", "METER_GLOW", "ORG", "PAPER", "RED", "ROOMY", "S1", "S2", "S3", "TAB_INK", "TXT",
     "VIO", "VOID", "WHITE",
 )}
 
@@ -150,10 +150,11 @@ def resolve(**palette: str) -> Theme:
     # Identity is dealt and stable, which is what lets the operator keep finding a card by
     # peripheral vision while it reports something wrong (M12).
     #
-    # NOTE: `throughput` and `module` are both CYA in the approved picture. That is a defect rather
-    # than a decision, and step 5's registry deals identities from a finite palette in registration
-    # order so it cannot recur. It is preserved verbatim here because the golden grids are the
-    # contract, and moving a pixel is step 5's job to justify rather than step 3's to sneak in.
+    # `module` holds MAG rather than sharing throughput's CYA. The duplicate was inherited from the
+    # first mockup, when only six cards existed, and the palette has now grown by the one hue the
+    # six did not already cover: two cards wearing one identity is exactly the failure M12 exists
+    # to prevent, and an operator who finds a card by colour should not have to know which band it
+    # was in.
     identity = {
         "capacity": ref["ACC"],
         "throughput": ref["CYA"],
@@ -161,7 +162,7 @@ def resolve(**palette: str) -> Theme:
         "lanes": ref["VIO"],
         "alarms": ref["RED"],
         "stack": ref["GRN"],
-        "module": ref["CYA"],
+        "module": ref["MAG"],
     }
     component = {
         "rail_alarm": alpha(ref["DANGER"], ref["S1"], .62),

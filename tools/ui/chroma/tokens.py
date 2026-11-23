@@ -73,6 +73,16 @@ DANGER = "#b62f3c"    # surface red for the banner: white text clears AA on it
 VIO = "#bb9af7"
 
 
+#: The seventh identity, and the reason there is a seventh: the six original hues -- blue, cyan,
+#: amber, purple, red, green -- are all spoken for by core cards, so the first module card could
+#: only have been dealt a duplicate. Orchid sits in the one region of the wheel nothing else
+#: occupies, clears AA against `TAB_INK` and every surface it is drawn on, and is far enough from
+#: both `VIO` and `RED` to stay a separate memory. It is an identity and not a state: no gauge,
+#: band or mark may take this colour, because the moment it means "headroom" it stops meaning
+#: "the modules card".
+MAG = "#d78cba"
+
+
 WHITE = "#f7f9fc"
 
 

@@ -744,8 +744,12 @@ earlier numbers, and the reason §7 quotes A/B deltas instead of profiles.
 
 ## 8. Conversion plan
 
-**Status.** Steps 0, 1, 2 and 3 have landed, each committed with the golden grids byte-identical;
-step 4a (props by value) has landed, step 4b (the widget contract and retained surfaces) has not.
+**Status.** Steps 0 through 3 have landed. So have 4a (props by value), 4b (the widget contract and
+retained surfaces), 4c (column declarations), 4d (the `Widget` protocol), 5 (registry, model, module
+contract, ComfyUI out of core) and 6 (keymap as data, the message loop, overlays, drain mode).
+Step 7 is part-made: the proxy's `/inflight` endpoint exists, the probe carries its table, the
+parsers reach a painted frame, `open shell` is bound, and Settings persists. What is left of step 7
+is the launch flow itself — see "Where step 7 stands" below.
 Where a step's measured result differs from the target set here, the difference is recorded in §7
 rather than the target being quietly rewritten.
 
@@ -753,6 +757,38 @@ Seven steps, each independently shippable, each ending with the board painting t
 approved picture. Nothing in any step changes what the operator sees, because the
 approved picture is the regression test for all of them. Steps 1–5 are the mockup
 becoming a prototype; 6–7 are the prototype becoming the product.
+
+### Where step 7 stands
+
+The data path is real and demonstrated, which was the open question the design phase left
+behind. A live request now travels from the handler that accepted it, through the in-memory
+registry, out of `/inflight`, into the file the probe writes, through four parsers, and into
+specific cells of a frame. `tests/test_ui_inflight.py` exercises all of it against a proxy it
+starts itself, and it is the only test on that path that does not begin from a fixture someone
+transcribed by hand.
+
+Two things that path proved, and one it did not:
+
+- The registry keys rows by the request id it generated, not by the one it was handed. The
+  integration test caught this as a row that never left the table; a unit test could not have,
+  because nothing short of a second request would have collided.
+- `merge_services` had to be introduced. Concatenating the proxy's services onto the model
+  duplicated every entry on every poll, which is invisible in a replay and unmistakable on a
+  board polled once a second for eight hours.
+- What it did *not* prove is the launcher's half. The probe is designed to run as
+  `compose exec -T kimi-agent … --report /tmp/x.json` and be copied out; no test in this
+  repository has ever run that command, because nothing in here has Docker.
+
+Two pixel decisions the operator had left open are made, both reversible by re-capturing the
+grids from the revision before this one:
+
+- `open shell` is bound to `o`. `s` was taken by the stack view, and the shell is the one action
+  whose result cannot be dismissed with escape.
+- MODULES no longer shares `throughput`'s cyan. Six identities covered six cards, and a seventh
+  card could only have been dealt a duplicate, so the palette gained `MAG`, an orchid in the one
+  region of the hue wheel nothing else occupies. It clears the same AA floors as the rest of the
+  identities, `GRANDFATHERED` is now empty, and the guard that used to assert the collision
+  exists asserts its absence instead.
 
 ### Step 0 — Freeze the spec (capture only, nothing to change)
 
@@ -860,6 +896,59 @@ register and every later one sees what they chose), and the whole of `tools/tui/
 gone.** Until this step the two engines coexist; that is the phase with the most risk of
 re-divergence (M2's point about seams), and the mitigation is that step 7 is one step,
 not a standing arrangement.
+
+### Verifying this on a machine that has Docker
+
+Everything above was built and tested without one, which means the harness's own half of step 7 is
+the part I cannot claim. The commands below are the ones that close that gap; the first group is
+verified here, the second is a proposal written from reading the code, and it wants correcting from
+your run rather than trusting.
+
+Run them from the repository root with an interpreter that has the proxy's dependencies. The
+system Python on a developer machine usually does not, and the failure goes the wrong way
+quietly: several suites import `aiohttp` at module scope, and without it they report as skips or as
+import errors rather than as red.
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install -r proxy/requirements.lock
+.venv/bin/python -m unittest discover -s tests              # OK, ~2180 tests, 31 skipped
+(cd tools && ../.venv/bin/python -m ui.audit.golden verify) # PASS: 28 approved frames
+./dashboard/nerd ; ./dashboard/plain                        # the mockup, two registers
+```
+
+Then, against a running stack, the one command that actually matters, because it is the only read of
+a live proxy this repository has never executed:
+
+```sh
+docker compose exec -T kimi-agent \
+    python3 /opt/kimi-runtime/tools/proxy_stats.py --report /tmp/proxy-report.json
+docker compose cp kimi-agent:/tmp/proxy-report.json /tmp/proxy-report.json
+(cd tools && ../.venv/bin/python -m ui.replay /tmp/proxy-report.json --show-missing)
+```
+
+What to look for, in priority order:
+
+1. `missing` should name nothing except `engines` on a remote-only plan. Anything else — `counters`,
+   `lanes`, `stats`, `inflight` — means a field name in this repository disagrees with the proxy
+   actually running, which is the class of defect the captured fixture exists to prevent and the one
+   a hand-written fixture could hide forever.
+2. `pool` will read `0 / 0 (0.0%)`, and that is a known defect, not your stack. The proxy nests its
+   counters under the counter id; `parse_pool` looks for flat names that do not exist, so the
+   capacity gauge is dead against a live payload while passing every test it has. The gap is
+   recorded as an expected failure in `tests/test_ui_source.py`, together with the reason fixing it
+   is not merely a rename — the per-lane tallies the LANES card wants are not in that snapshot at
+   any depth, because three lanes share one counter and only the in-flight registry knows which
+   lane a request came from. If you see a non-zero budget here, the parser got fixed and those
+   tests will be reporting unexpected successes.
+3. `requests` should list one row per live generation. Send a prompt, run the probe mid-turn, and
+   check the row's `lane`, `state` and `reservation` against what you expect that turn to be charged.
+4. The probe exits 0 even when both endpoints refuse: it writes a report saying so rather than
+   failing, because the board must distinguish "the proxy refused" from "the probe never ran". An
+   `exec` that succeeds while the board shows nothing is expected, not a bug.
+5. Whether `exec` is even the right verb. The docstring in `tools/proxy_stats.py` says the probe runs
+   the way the service check does, and the service check may start a container of its own instead.
+   If the command above fights you, that is the assumption to correct — and it is the last
+   unverified one on this path.
 
 ---
 

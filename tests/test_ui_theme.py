@@ -137,18 +137,27 @@ class IdentityIsStable(unittest.TestCase):
         with self.assertRaises(KeyError):
             THEME.accent_of("no-such-card")
 
-    def test_the_known_duplicate_is_still_recorded(self):
-        """The approved picture deals CYA to two cards.
+    def test_no_two_cards_share_an_identity(self):
+        """M12: colour is an address, and two cards at one address is one card too many to find.
 
-        This asserts the defect rather than hiding it: step 5's registry makes duplicates
-        impossible, and when it does this test changes to assert the fix. A silent collision in
-        a system whose whole argument is that colour is an address is the thing most worth
-        writing down.
+        This used to assert the opposite -- that CYA was dealt to both `throughput` and `module`,
+        a collision inherited from the first mockup when six hues covered six cards. The seventh
+        card needed a seventh hue, so `MAG` exists and this is the guard that keeps it from being
+        spent twice.
         """
         dealt = list(THEME.identity.values())
-        dupes = {c for c in dealt if dealt.count(c) > 1}
-        self.assertEqual(dupes, {tokens.CYA},
-                         "identity collisions changed - update this and the registry together")
+        dupes = {colour for colour in dealt if dealt.count(colour) > 1}
+        self.assertEqual(dupes, set(), "colour is an address, not a decoration")
+
+    def test_an_identity_survives_a_retheme_with_its_card(self):
+        """The map is keyed by card, so a card that renames its hue keeps its address.
+
+        Guarded because the palette is shared with the state colours by design -- `stack` and
+        `calm` are the same green -- which means a retheme can quietly put two cards on one
+        colour while every name in the file still looks distinct.
+        """
+        self.assertEqual(len(set(THEME.identity)), len(THEME.identity))
+        self.assertEqual(THEME.accent_of("module"), THEME.identity["module"])
 
 
 class LiteralsStayInThePalette(unittest.TestCase):

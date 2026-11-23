@@ -114,28 +114,40 @@ class IdentitiesAreGuarded(unittest.TestCase):
         with self.assertRaises(RegistryError):
             reg.add(_card("b", accent=THEME.identity["capacity"], origin="mod"))
 
-    def test_the_guard_would_fire_without_the_exemption(self):
-        """Falsifiability: an empty exemption list must reject the board the plan approved.
+    def test_the_exemption_is_what_permits_a_declared_collision(self):
+        """Falsifiability, now that no real card needs exempting.
 
-        Without this, the `GRANDFATHERED` set could be widened to everything and the guard above
-        would still report success while checking nothing.
+        With `GRANDFATHERED` empty, the board itself cannot demonstrate that the exemption does
+        anything -- so the mechanism is demonstrated on a synthetic pair instead. Refused on its
+        own, admitted once named. An exemption that permits nothing is dead code, and dead code in
+        a guard is how a guard stops being one without anyone noticing.
         """
+        held = THEME.identity["capacity"]
+        strict = Registry(palette=dealable_palette())
+        strict.add(_card("held", accent=held))
+        with self.assertRaises(RegistryError):
+            strict.add(_card("dup", accent=held, origin="mod"))
+
         original = reg_mod.GRANDFATHERED
-        reg_mod.GRANDFATHERED = frozenset()
+        reg_mod.GRANDFATHERED = frozenset({"dup"})
         try:
-            with self.assertRaises(RegistryError):
-                reg_mod.build({c.id: c for c in golden.spec().REGISTRY})
+            lenient = Registry(palette=dealable_palette())
+            lenient.add(_card("held", accent=held))
+            lenient.add(_card("dup", accent=held, origin="mod"))
+            self.assertEqual((len(strict), len(lenient)), (1, 2),
+                             "the exemption admitted a card the guard had refused")
         finally:
             reg_mod.GRANDFATHERED = original
 
-    def test_the_inherited_collision_is_declared_not_discovered(self):
-        """`module` shares an accent with `throughput`; that is exempted, and only that."""
+    def test_no_card_on_the_approved_board_shares_an_identity(self):
+        """The collision this exemption used to declare is gone, and only it was ever declared."""
         board = golden.spec()
-        accents = [c.accent for c in board.REGISTRY]
+        accents = [c.accent for c in board.REGISTRY if c.accent]
         dupes = {a for a in accents if accents.count(a) > 1}
-        self.assertEqual(dupes, {THEME.identity["throughput"]})
-        self.assertEqual(set(reg_mod.GRANDFATHERED), {"module"},
-                         "the exemption list drifted from the actual collision")
+        self.assertEqual(dupes, set(),
+                         "two cards at one colour is one card an operator cannot look up")
+        self.assertEqual(reg_mod.GRANDFATHERED, frozenset(),
+                         "an exemption came back; emptying the palette gap is the fix, not this")
 
     def test_an_exhausted_palette_raises_instead_of_reusing_a_colour(self):
         reg = Registry(palette=(THEME.state["roomy"],))

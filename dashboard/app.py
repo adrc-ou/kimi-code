@@ -29,6 +29,7 @@ from ui.glyph.tier import NF_G, PLAIN_G
 from ui.model.messages import Resized  # noqa: E402
 from ui.replay import model_from_report  # noqa: E402
 from ui.shell import (
+    handoff,  # noqa: E402
     keymap,  # noqa: E402
     loop,  # noqa: E402
 )
@@ -195,7 +196,7 @@ def run(tier, drain=False, quiet=False, out=None, props=None):
                 raise loop.Quit
             action = keymap.lookup(keymap.DASHBOARD, key)
             if action is not None:
-                return dispatch(ui, action)
+                return dispatch(ui, action, shell=lambda: handoff.run_handoff(screen))
             if key == loop.TerminalEvents.REFRESH:
                 # Ctrl-L: the operator can see a damaged screen before this program can. Handled
                 # here rather than as a keymap binding because it is a terminal convention, in the

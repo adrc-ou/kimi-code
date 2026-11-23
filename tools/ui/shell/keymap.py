@@ -75,6 +75,9 @@ DASHBOARD: tuple[Binding, ...] = (
     bind("events", "e", "events"),
     bind("alarms", "a", "alarms", "alarms"),
     bind("logs", "l", "logs", "logs"),
+    # `o` rather than `s`: the stack view already owns that letter, and giving the shell the
+    # keyboard is the one action here that cannot be undone by pressing escape.
+    bind("shell", "o", "shell", "shell"),
     bind("comfy_restart", "c", "comfy", "comfy"),
     bind("keepawake", "k", "awake", "awake"),
     bind("drain", "x", "stop when finished", "stop idle", "stop idle"),

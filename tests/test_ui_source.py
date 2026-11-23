@@ -340,5 +340,63 @@ class InflightTableReads(unittest.TestCase):
         self.assertIn("inflight", missing)
 
 
+class TheCounterVocabularyIsNotTheRealOne(unittest.TestCase):
+    """The pool and the lane gauges read names the proxy has never emitted.
+
+    `Enforcement.snapshot()` nests per counter: `counters["context:nrp/…"]` holds
+    `context_budget`, `reserved_context`, `request_limit` and the lane-blind activity tallies.
+    `parse_pool` and `parse_lane` look for `context:budget`, `active:long`, `limit:long` at the top
+    level of that object. None of those exist, so against a live proxy the pool reads zero and
+    every lane reads idle -- while the whole suite stays green, because the scenario fixture was
+    written from the same misreading as the parser. `tests/fixtures/proxy_report_captured.json` is
+    the counter-example: bytes off a running proxy, which `python -m ui.replay` renders as
+    `pool 0 / 0`.
+
+    Recorded as an expected failure rather than a comment because the day the parser is fixed this
+    test starts reporting an *unexpected success*, which is the loudest available signal that the
+    fixture, the pinned 68.1% figures, and the goldens all need re-deriving from a real capture at
+    the same time. Fixing the parser alone would move the hero gauge and leave the picture behind.
+
+    The shape assertions run unconditionally: they hold today and must hold afterwards, and they
+    are what stops the flat vocabulary from creeping back in as a compatibility branch.
+    """
+
+    def captured(self):
+        path = Path(__file__).parent / "fixtures" / "proxy_report_captured.json"
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def test_the_wire_nests_counters_by_counter_id(self):
+        counters = self.captured()["counters"]
+        self.assertEqual(list(counters), ["context:nrp/Qwen3.8 Flash Next"])
+        inner = counters["context:nrp/Qwen3.8 Flash Next"]
+        self.assertEqual(
+            set(inner),
+            {"active", "active_primary", "active_subagents", "waiting_primary",
+             "reserved_context", "context_budget", "context_ceiling", "exclusive_at",
+             "request_limit", "subagent_limit"},
+        )
+        for flat in ("context:budget", "context:reserved", "active:long", "limit:long"):
+            self.assertNotIn(flat, counters, f"the fictional name {flat} came back")
+
+    @unittest.expectedFailure
+    def test_the_pool_gauge_reads_the_live_payload(self):
+        pool = src.parse_pool(self.captured())
+        self.assertEqual(pool.budget, 332_500)
+        self.assertGreater(pool.reserved, 0)
+
+    @unittest.expectedFailure
+    def test_a_lane_reports_the_requests_it_is_actually_serving(self):
+        """Per-lane activity is not in the snapshot at all.
+
+        The gate tallies `active`, `active_primary` and `active_subagents` per *counter*, and three
+        lanes share one counter, so no amount of name-fixing in `parse_lane` recovers "how many
+        long requests are running". Only the in-flight registry knows a request's lane, which makes
+        this a wiring change onto `/inflight` rather than a field rename.
+        """
+        model, _missing = src.merge_facts(base_model(), self.captured())
+        self.assertEqual(model.lane("long").active, 1)
+        self.assertEqual(model.lane("subagent").queued, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

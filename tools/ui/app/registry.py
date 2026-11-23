@@ -161,11 +161,14 @@ class Registry:
                          for c in self._cards.values())
 
 
-#: Cards whose shared accent predates this guard. They are in the picture the operator approved at
-#: 9606d10, so removing the collision moves a pixel on a signed-off design -- a decision to ask for,
-#: not one to take quietly. Anything *new* that tries to reuse an accent is refused, so the guard is
-#: real even while this list is non-empty, and emptying it is a one-line change plus a re-capture.
-GRANDFATHERED: frozenset[str] = frozenset({"module"})
+#: Cards whose shared accent predates this guard. Empty: the one entry it ever held was `module`
+#: wearing `throughput`'s CYA, and the seventh hue `MAG` was added to the palette so that the
+#: collision could be resolved instead of tolerated.
+#:
+#: The exemption path in `deal_identity` stays, because a future collision the operator chooses to
+#: accept needs a place to say so, and `ui.chroma`'s tests falsify the mechanism on a synthetic
+#: pair -- a guard that can only ever refuse is not a guard, it is a missing feature.
+GRANDFATHERED: frozenset[str] = frozenset()
 
 
 def dealable_palette() -> tuple[str, ...]:

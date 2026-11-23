@@ -27,6 +27,7 @@ from a terminal is a deliberate act with its own key.
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Callable
 from typing import Any
 
 
@@ -165,11 +166,16 @@ class UIState:
     modes: ModeState = dataclasses.field(default_factory=ModeState)
 
 
-def dispatch(state: UIState, action: str) -> str:
+def dispatch(state: UIState, action: str, *, shell: Callable[[], Any] | None = None) -> str:
     """Apply an action to the interface state. Returns the reach of the change.
 
     Read-only is enforced here rather than at each call site, because a mode that has to be honoured
     by remembering to check is a mode that will be forgotten by the next action added.
+
+    `shell` is the one action that does something rather than change something, so it arrives as a
+    callable from the loop that owns the terminal: only that caller knows which screen to hand over
+    and which to take back. Routing it through here anyway -- rather than intercepting the key
+    before dispatch -- is what keeps the read-only rule above the only place the mode is honoured.
     """
     if action == "quit":
         return "none"
@@ -193,6 +199,13 @@ def dispatch(state: UIState, action: str) -> str:
             state.modes.toggle("drain")
             return "layout"
         return "none"
+    if action == "shell":
+        # The board is not on screen while the shell is. The handoff releases the terminal, the
+        # child owns it, and coming back is a full repaint whatever the child did to it -- which is
+        # why this reports `layout` rather than `paint`: the stored grid cannot be trusted.
+        if shell is not None:
+            shell()
+        return "layout"
     if action in {"requests", "stack", "events", "alarms", "logs", "comfy_restart", "keepawake"}:
         state.overlays.push(Overlay(name=action, title=(action.replace("_", " "),)))
         return "layout"

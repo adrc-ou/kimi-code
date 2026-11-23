@@ -81,7 +81,11 @@ MODULES_DIR = pathlib.Path(os.environ.get("HARNESS_MODULES_DIR",
 #: that moving a card's content into a manifest does not also move its address, and keyed by
 #: card rather than module because keying it by module would reintroduce the coupling this
 #: removal exists to end.
-APPROVED_CARD_ACCENTS = {"module": CYA}
+#:
+#: Read from the theme rather than spelled out again here: this dict used to hold a second `CYA`
+#: literal that had to be kept in step with the first one, which is the same duplication the
+#: registry was built to make impossible.
+APPROVED_CARD_ACCENTS: dict[str, str] = {"module": THEME.identity["module"]}
 
 # ------------------------------------------------------------------ mock data --
 
@@ -200,14 +204,11 @@ def _module_carddefs():
     the interface broke the harness's own promise that a module needs no core edit. That content now
     lives in `modules/comfyui/module.json` and this reads it (M4).
 
-    `APPROVED_ACCENTS` pins the colour this card already had. That is the registry being *told* an
-    identity rather than dealing one, and the distinction is recorded rather than hidden:
-    `throughput`
-    and `module` share CYA, which M12 says should be impossible. Fixing it moves a pixel on a
-    picture
-    the operator approved, so it stays grandfathered until they say otherwise -- see GRANDFATHERED
-    in
-    ui.app.registry.
+    `APPROVED_CARD_ACCENTS` pins the colour this card already had, which is the registry being
+    *told* an identity rather than dealing one. It reads that identity from the theme rather than
+    spelling it out a second time, and the duplicate it used to record -- `module` wearing
+    `throughput`'s cyan -- is gone, resolved by adding the seventh hue the six original ones did not
+    cover. See GRANDFATHERED in ui.app.registry.
     """
     from ui.app.module_surface import card_defs
 
