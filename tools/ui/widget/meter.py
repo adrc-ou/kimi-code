@@ -9,7 +9,7 @@ capacity rather than mere length -- a filled run against an empty track is the d
 from __future__ import annotations
 
 from ui.chroma.math import alpha, mix, pressure
-from ui.chroma.tokens import DIM, METER_BODY, METER_GLOW, PAPER, S1, S3, TXT
+from ui.chroma.tokens import DIM, METER_BODY, PAPER, S1, S3, TXT
 from ui.glyph.width import run_width
 
 
@@ -57,7 +57,14 @@ def meter(cv, x, y, w, label, value, limit, *, track_x=None, track_end=None,
         # was a half-lit stray cell nobody could name.
         cv.raw(left + min(filled, body) - 1, y, " ", None, col)
     elif frac > 0:
-        cv.raw(left, y, " ", None, alpha(col, bg, METER_GLOW))
+        # Non-zero, but under half a cell. The smallest bar this widget may draw is one
+        # cell: an empty groove is what a lane holding nothing looks like, and painting
+        # nothing for a request that is holding real capacity would put the table and
+        # the gauge in opposite places. Mock data never reached here -- every fixture row
+        # filled at least one cell -- and the first version of this branch blended toward
+        # a `METER_GLOW` constant that was `None`, because the glow described above had
+        # already been rejected. That constant is gone; this cell is flat.
+        cv.raw(left, y, " ", None, col)
     if tail and tail_fits:
         cv.text(x + w - run_width(tail), y, tail, fg=mix(col, TXT, .3))
     return frac

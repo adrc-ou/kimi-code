@@ -110,9 +110,6 @@ SURFACES = frozenset()   # extra surface colours, if a theme adds any
 METER_BODY = .42
 
 
-METER_GLOW = None      # unused: see the note on the head cell in meter()
-
-
 #: Sub-cell blending of an area chart's top row is deliberately absent: one cell of
 #: extra resolution costs a band of one-cell stripes wherever the series is flat.
 #: Dimming past this point drops a value below 3:1 on the card, so age beyond it

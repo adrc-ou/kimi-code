@@ -50,7 +50,7 @@ SEPARATION = "separation"  #: two adjacent surfaces that must not merge at a gla
 #: palette that is not this one. A name added to `tokens` must be added here or it is unreachable.
 REFERENCE = {name: getattr(_tokens, name) for name in (
     "ACC", "AMB", "AXIS", "CYA", "DANGER", "DIM", "FAINT", "GRID", "GRID_SOFT", "GRN", "MAG",
-    "METER_BODY", "METER_GLOW", "ORG", "PAPER", "RED", "ROOMY", "S1", "S2", "S3", "TAB_INK", "TXT",
+    "METER_BODY", "ORG", "PAPER", "RED", "ROOMY", "S1", "S2", "S3", "TAB_INK", "TXT",
     "VIO", "VOID", "WHITE",
 )}
 
@@ -172,9 +172,11 @@ def resolve(**palette: str) -> Theme:
         "ring": ref["S2"],
         "meter_reading": mix(ref["ACC"], ref["TXT"], .3),
     }
-    # Strengths rather than colours: a meter's fill and its bloom are one ink at two alphas, tuned
-    # together, so they travel together.
-    strength = {"meter_body": ref["METER_BODY"], "meter_glow": ref["METER_GLOW"]}
+    # One strength today. It was two -- a fill and a bloom, "one ink at two alphas, tuned
+    # together" -- until the bloom was rejected on both grounds and its constant became `None`,
+    # which is a value a palette should not be carrying. Kept as a map because the next alpha a
+    # meter needs belongs here rather than back inside the widget that draws it.
+    strength = {"meter_body": ref["METER_BODY"]}
 
     guarantees = [
         Guarantee("ink.primary on surface.card", ink["primary"], surface["card"], 7.0, TEXT),
