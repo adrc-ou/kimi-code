@@ -917,6 +917,30 @@ gone.** Until this step the two engines coexist; that is the phase with the most
 re-divergence (M2's point about seams), and the mitigation is that step 7 is one step,
 not a standing arrangement.
 
+### The remaining mock figures, by name
+
+Six of the honesty defects found so far had one shape: a painter held a literal and the board looked
+correct because nothing ever fed it a different value. They surface only when real data reaches the
+screen, so this is the standing list of where that is still true -- checked by grep rather than by
+memory, and each one is a painter change, not missing plumbing.
+
+| Where | Literal | The real value, and where it already is |
+| --- | --- | --- |
+| `d_lanes` reserved-meter pairs | per-lane `(held, 332500)` table | `model.lanes[*].reservation`, and `model.pool.budget` for the denominator |
+| `d_lanes` two footer lines | `965,536 worst case`, `332,500 in flight in total` | the agent lane's `reservation`; `pool.budget` |
+| `d_lanes` conversation line | `conversation 41a2   63 turns   1.24M in / 318k out   12 evictions` | the correlation key and per-conversation roll-up from `/inflight` (the proxy has no session identity -- see the note in `ui.source.inflight`) |
+| `d_throughput` totals line | `1,284 requests`, `12 retried`, `0 refused` | `model.totals`, already folded from `/inflight` |
+| `d_throughput` rate lines | `28.4 tok/s`, `peak 61.4`, `avg 22.1` | needs the token series, which is the one figure with no source yet |
+| `d_stack` service-check ages | `full tool pass 41m ago   quick 2h 13m ago` | the `service-check.log` the launcher already writes; needs a source, which exists as `service_check` in plan |
+
+`d_capacity` is absent from this table because it was the first of these fixed: it held the budget as
+a literal and multiplied the fraction back out for the reserved half, so the mock frame and the
+replayed frame displayed different numbers for one allowance and both passed.
+
+The test that pinned the fix deliberately asserts the reported *pair* rather than "the string 332,500
+appears nowhere". The broader assertion would have failed on these six rows and been narrowed until it
+passed, which is how an over-reach test turns a known gap into a hidden one.
+
 ### Verifying this on a machine that has Docker
 
 Everything above was built and tested without one, which means the harness's own half of step 7 is
