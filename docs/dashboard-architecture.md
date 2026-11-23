@@ -949,7 +949,7 @@ yet.
 
 | Where | Literal | The real value, and where it already is |
 | --- | --- | --- |
-| `d_lanes` reserved-meter pairs | per-lane `(held, cap)` table | **not a threading fix.** The denominator is `model.pool.budget`, but the `held` half has no field anywhere: `LaneFacts.reservation` is that lane's *ceiling*, not what it currently holds, so the mock's per-lane figures are invented numbers with nothing to replace them. The only real source is summing the live rows' own reservations per lane -- the `/inflight` table already carries them, but nothing aggregates them. Plumbing, then a painter change. |
+| `d_lanes` reserved-meter pairs | per-lane `(held, cap)` table | **the plumbing exists; the painter does not consume it.** `DashboardModel.lane_held()` derives per-lane tokens by summing each live row's priced reservation, and its test asserts those sums equal `pool.reserved` exactly. Nothing in the app calls it yet -- only tests do. Remaining work is one `BoardProps` field defaulting to the current mock table, then `d_lanes` reading it. `LaneFacts.reservation` is the trap here: it is a lane's *ceiling*, and reading it would paint every lane maxed out. |
 | `d_lanes` two footer lines | `965,536 worst case`, `332,500 in flight in total` | the agent lane's `reservation`; `pool.budget` |
 | `d_lanes` conversation line | `conversation 41a2   63 turns   1.24M in / 318k out   12 evictions` | the correlation key and per-conversation roll-up from `/inflight` (the proxy has no session identity -- see the note in `ui.source.inflight`) |
 | `d_throughput` totals line | `1,284 requests`, `12 retried`, `0 refused` | `model.totals`, already folded from `/inflight` |
