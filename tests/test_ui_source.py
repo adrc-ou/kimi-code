@@ -427,3 +427,81 @@ class TheCounterVocabularyIsTheRealOne(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# The launcher hands over one vetted URL, so that is the input these tests supply. The banner
+# itself -- ANSI escapes, both Local and Network lines, and the port/path/userinfo filter -- is
+# exercised in tests/test_open_kimi_browser.py, which is where that parser lives.
+TOKEN = "fixtureTokenValue000000000000000000000000"
+BANNER = f"http://localhost:5494/#token={TOKEN}"
+
+
+class SessionFactsArrive(unittest.TestCase):
+    def test_the_token_is_the_authenticated_fragment(self):
+        from ui.source.session import token_of
+
+        self.assertEqual(token_of(BANNER), TOKEN)
+
+    def test_a_url_with_no_token_fragment_is_not_a_session(self):
+        from ui.source.session import token_of
+
+        self.assertEqual(token_of("http://localhost:5494/"), "")
+        self.assertEqual(token_of(""), "")
+
+    def test_an_unadvertised_session_is_a_failure_not_an_empty_token(self):
+        """An empty field in the header reads as a layout quirk; this is a real state."""
+        from ui.source.session import SessionSource
+
+        source = SessionSource(lambda: "")
+        reading = source.read()
+        self.assertFalse(reading.ok)
+        self.assertIn("not advertised", reading.error)
+
+    def test_the_banner_is_read_once_and_then_held(self):
+        from ui.source.session import SessionSource
+
+        calls = {"n": 0}
+
+        def fetch():
+            calls["n"] += 1
+            return BANNER
+
+        source = SessionSource(fetch)
+        self.assertTrue(source.read().ok)
+        source.read()
+        source.read()
+        self.assertEqual(calls["n"], 1,
+                         "a credential re-fetched on a timer is a leak on a schedule")
+
+    def test_a_fetch_that_raises_becomes_a_reading_not_a_crash(self):
+        from ui.source.session import SessionSource
+
+        def broken():
+            raise RuntimeError("docker is not running")
+
+        reading = SessionSource(broken).read()
+        self.assertFalse(reading.ok)
+        self.assertIn("docker is not running", reading.error)
+
+    def test_the_launchers_own_facts_travel_with_the_token(self):
+        from ui.source.session import SessionSource, parse_session
+
+        source = SessionSource(lambda: BANNER,
+                               facts={"instance_id": "eda3f42afd", "workspace": "/w",
+                                      "agent_lane": "long", "keepawake": True})
+        facts = parse_session(source.read().value)
+        self.assertEqual((facts.instance_id, facts.workspace, facts.agent_lane),
+                         ("eda3f42afd", "/w", "long"))
+        self.assertTrue(facts.keepawake)
+        self.assertTrue(facts.token, "the header has nothing without this")
+
+    def test_folding_a_session_leaves_every_other_source_alone(self):
+        from ui.model.dashboard import PoolFacts
+        from ui.source.session import fold_session
+
+        base = DashboardModel(pool=PoolFacts(budget=332_500, reserved=1000), lanes={})
+        base = base.merged(requests=(object(),))
+        folded = fold_session(base, {"token": "t", "instance_id": "i", "agent_lane": "long"})
+        self.assertEqual(folded.requests, base.requests)
+        self.assertEqual(folded.pool, base.pool)
+        self.assertEqual(folded.session.agent_lane, "long")

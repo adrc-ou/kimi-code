@@ -187,6 +187,11 @@ class Alarm:
     severity: str                   # info | warn | alarm
     text: str
     first_seen: float
+    #: What the card calls this condition, in the few words a row has room for. Kept separate from
+    #: the id because `pool-almost-gone` is a key and "pool nearly gone" is a sentence, and a widget
+    #: that builds its own prose out of an identifier is one rename away from showing the operator
+    #: a field name.
+    label: str = ""
     count: int = 1
     acknowledged: bool = False
 
@@ -213,6 +218,10 @@ class SessionFacts:
     instance_id: str
     workspace: str
     agent_lane: str
+    #: The full authenticated URL Kimi advertised, token fragment included. Kept beside the token
+    #: rather than rebuilt at paint time so the header shows exactly the string the browser opener
+    #: used, and a change to how the URL is assembled cannot silently change what is displayed.
+    url: str = ""
     keepawake: bool = True
     drain: bool = False
     platform: str = ""

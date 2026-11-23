@@ -781,6 +781,20 @@ Two things that path proved, and one it did not:
   `compose exec -T kimi-agent … --report /tmp/x.json` and be copied out; no test in this
   repository has ever run that command, because nothing in here has Docker.
 
+The session facts arrive the same way, through `ui.source.session.SessionSource`, with one
+difference worth stating: the token is displayed in plain text and never written to disk. The banner
+is fetched through a callback the launcher supplies -- `docker compose logs kimi-agent`, in memory --
+because the rule `tools/open_kimi_browser.py` records for an authenticated URL is that it must not be
+copied into a new file or diagnostic, and a long-lived board that persisted what it parsed would
+breach that further than the one-shot browser opener ever does. The banner is read once and held:
+Kimi mints the token at agent start and the harness tears the container down when the board exits, so
+a re-read could only ever find a different session or nothing, and showing a stale token as current is
+the failure worth designing against.
+
+Folding is a table now (`ui.app.live.FOLD`), and a source with no registered folder is reported as a
+missing field rather than passed over. A board that quietly ignored a poll would show exactly the
+facts it already had and look entirely healthy.
+
 Two pixel decisions the operator had left open are made, both reversible by re-capturing the
 grids from the revision before this one:
 

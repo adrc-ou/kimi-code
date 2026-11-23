@@ -24,11 +24,13 @@ board that cries wolf is to stop reading it.
 from __future__ import annotations
 
 import dataclasses
+import time
+from collections import deque
 from collections.abc import Callable, Sequence
 from typing import Any
 
 from ui.model.dashboard import Alarm, DashboardModel, Event, empty
-from ui.source.base import Reading, now
+from ui.source.base import Reading, SourceLoop, now
 
 #: What a poll's failure has to say. The id is stable across a restart because acknowledgement is
 #: keyed on it, and an alarm that renames itself clears its own history by accident.
@@ -48,6 +50,9 @@ class Rule:
 
     alarm_id: str
     severity: str
+    #: The row's left column. Spelled here rather than derived from `alarm_id` at paint time, so
+    #: the words an operator reads stay this file's to own and a rename cannot retitle a card.
+    label: str
     when: Callable[[DashboardModel], bool]
     text: Callable[[DashboardModel], str]
     reason: str
@@ -56,7 +61,7 @@ class Rule:
         if not self.when(model):
             return None
         return Alarm(alarm_id=self.alarm_id, severity=self.severity, text=self.text(model),
-                     first_seen=0.0)
+                     first_seen=0.0, label=self.label)
 
 
 def _pool_fraction(model: DashboardModel) -> float:
@@ -74,6 +79,7 @@ def _services_named(model: DashboardModel, name: str) -> tuple:
 RULES: tuple[Rule, ...] = (
     Rule(
         alarm_id="pool-almost-gone",
+        label="in-flight pool",
         severity="alarm",
         when=lambda m: _pool_fraction(m) >= POOL_ALARM,
         text=lambda m: f"{m.pool.reserved:,} of {m.pool.budget:,} in flight",
@@ -82,6 +88,7 @@ RULES: tuple[Rule, ...] = (
     ),
     Rule(
         alarm_id="pool-nearly-full",
+        label="in-flight pool",
         severity="warn",
         when=lambda m: POOL_WARN <= _pool_fraction(m) < POOL_ALARM,
         text=lambda m: f"{m.pool.percentage:.0f}% of the in-flight allowance is reserved",
@@ -90,6 +97,7 @@ RULES: tuple[Rule, ...] = (
     ),
     Rule(
         alarm_id="policy-drift",
+        label="policy drift",
         severity="alarm",
         when=lambda m: any(s.failed for s in _services_named(m, "policy")),
         text=lambda m: "the proxy can no longer verify the policy it is enforcing"
@@ -101,6 +109,7 @@ RULES: tuple[Rule, ...] = (
     ),
     Rule(
         alarm_id="service-failed",
+        label="services failing",
         severity="alarm",
         when=lambda m: bool([n for n in _failing(m) if n != "policy"]),
         text=lambda m: "failing: " + ", ".join(n for n in _failing(m) if n != "policy"),
@@ -194,6 +203,43 @@ def events_from(before: DashboardModel, after: DashboardModel, *, at: float) -> 
     return tuple(out)
 
 
+#: How each source's answer becomes facts. A table rather than a branch chain inside the fold, so a
+#: new source is one registration and not a third `elif` a later reader has to find.
+#:
+#: A folder returns ``(model, missing_names)``. The second value exists because `merge_facts` is the
+#: only folder that can report which counters a payload left out; a source with nothing to say about
+#: absence returns an empty tuple rather than being special-cased where it is called.
+def _fold_proxy(model, reading: Reading):
+    from ui.source.proxy import merge_facts
+
+    merged, missing = merge_facts(model, reading.value)
+    # merge_facts carries the previous alarms forward because it must not lose an alarm another
+    # source raised; this fold re-derives the board's own from scratch a few lines later.
+    return merged.merged(alarms=()), tuple(missing)
+
+
+def _fold_session(model, reading: Reading):
+    from ui.source.session import fold_session
+
+    return fold_session(model, reading.value or {}), ()
+
+
+FOLD = {"proxy": _fold_proxy, "session": _fold_session}
+
+
+def fold_reading(model, reading: Reading):
+    """Apply one source's folder, or report that no folder was registered for it.
+
+    An unregistered source is recorded as a missing field rather than passed over quietly. A board
+    that silently ignores a poll would show exactly the facts it already had and look entirely
+    healthy, which is the one outcome this fold exists to make impossible.
+    """
+    folder = FOLD.get(reading.source)
+    if folder is None:
+        return model, (f"no-folder-for-{reading.source}",)
+    return folder(model, reading)
+
+
 class LiveBoard:
     """The model, the sources that fill it, and the fold from one to the other.
 
@@ -225,22 +271,14 @@ class LiveBoard:
             return "paint"
 
         before = self.model
-        missing: tuple[str, ...] = ()
-        if reading.source == "proxy":
-            from ui.source.proxy import merge_facts
-
-            merged, absent = merge_facts(before, reading.value)
-            # `merge_facts` carries the previous alarms forward because it must not lose what
-            # another source raised; this object re-derives its own from scratch a few lines down.
-            self.model = merged.merged(alarms=())
-            missing = absent
-        else:
-            self.model = before.merged()
+        folded, missing = fold_reading(self.model, reading)
+        self.model = folded
 
         wanted = (alarms_for(self.model)
                   + unavailable_alarms((reading,), at=at)
                   + tuple(Alarm(alarm_id=f"missing-{name}", severity="warn",
-                                text=f"the report did not carry {name}", first_seen=at)
+                                text=f"the report did not carry {name}", first_seen=at,
+                                          label="incomplete report")
                           for name in missing if name not in OPTIONAL_MISSING))
         self.model = self.model.merged(
             alarms=merge_alarms(self.model.alarms, wanted, at=at))
@@ -252,3 +290,46 @@ class LiveBoard:
         if self.model.alarms != before.alarms or self.model.pool != before.pool:
             return "paint"
         return "none"
+
+
+class Poller:
+    """The loop's `wait`: a keypress if there is one, otherwise a source that is due.
+
+    Exists so that M5's two halves stay separable in code rather than in prose. Polling sources on a
+    schedule is correct and unavoidable -- the proxy cannot tell the board that a counter moved --
+    and polling the renderer is the bug. This wakes the process on the earliest deadline the
+    *sources themselves* published, and what stops that from being the deleted idle timer under a
+    new name is that the fold usually answers `none`, so waking and painting stay different events.
+
+    Readings are queued rather than collapsed into one message. Each source has its own interval and
+    its own failure history, and `SourceLoop` already backs off the ones that are not answering;
+    folding them together here would lose which one a stale-reading alarm is about.
+    """
+
+    def __init__(self, board: LiveBoard, terminal, *,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self.board = board
+        self.terminal = terminal
+        self.clock = clock
+        self.sources = SourceLoop(board.sources)
+        self.pending: deque[Reading] = deque()
+
+    def next_wait(self) -> float | None:
+        """How long the terminal may block before a source must be asked. `None` means forever."""
+        if self.pending:
+            return 0.0
+        due = self.sources.next_due(self.clock())
+        return max(0.0, due - self.clock())
+
+    def __call__(self):
+        from ui.model.messages import SourceRead
+
+        timeout = self.next_wait()
+        message = self.terminal(timeout) if timeout is not None else self.terminal()
+        if message is not None:
+            return message
+        if not self.pending:
+            self.pending.extend(self.sources.collect(self.clock()))
+        if self.pending:
+            return SourceRead(reading=self.pending.popleft())
+        return None

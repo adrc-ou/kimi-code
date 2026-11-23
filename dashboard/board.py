@@ -165,6 +165,12 @@ LANES = [("primary", "0", "0", "262,144", "0.0%", 16),
 
 # ----------------------------------------------------------------------- props --
 
+#: The mockup's stand-in for the session URL Kimi prints in its ready banner. This is a field of
+#: BoardProps rather than a constant the footer reaches for, because a real token is 44 characters
+#: and this placeholder is 22, and the footer decides how many legend rows fit by measuring it.
+TOKEN_TEXT = "http://127.0.0.1:5494/#token=<redacted-in-mockup>"
+
+
 @dataclass(frozen=True)
 class BoardProps:
     """Everything the painters draw, handed to them by the caller instead of reached for.
@@ -192,6 +198,7 @@ class BoardProps:
     calm_quiet: str
     calm_ink: str
     images: object
+    token: str = TOKEN_TEXT
 
 
 
@@ -269,6 +276,28 @@ def row_colour(row, fill: float) -> str:
     return GRN
 
 
+#: Worst first. An alarm the operator must act on and a note they may read later are different
+#: claims, and a card that lists them in arrival order puts the least important thing at the top
+#: whenever a warn happened to arrive before an alarm.
+ALARMS_BY_SEVERITY = {"alarm": 0, "warn": 1, "info": 2}
+
+
+def alarm_rows(model, at: float | None = None) -> tuple:
+    """The ALARMS card's rows, in the shape `d_alarms` already draws.
+
+    A live alarm carries one sentence, not the three abbreviations the mockup's rows hold, so every
+    width gets the same text and the card's own clipping does the rest. That is a real loss on a
+    narrow terminal -- "226,410 of 332,500 in flight" truncates to something that still has a comma
+    in it -- and restoring the short phrasing means the rules carrying a second string each, which
+    is worth doing before the card is ever read at 80 columns.
+    """
+    instant = time.monotonic() if at is None else at
+    ordered = sorted(model.alarms, key=lambda item: (ALARMS_BY_SEVERITY.get(item.severity, 3),
+                                                     item.first_seen))
+    return tuple((row.label or row.alarm_id.replace("-", " "), (row.text,) * 3,
+                  max(0.0, instant - row.first_seen)) for row in ordered)
+
+
 def request_rows(model, at: float | None = None) -> tuple:
     """The IN FLIGHT table, as the shape `d_requests` already draws.
 
@@ -306,7 +335,7 @@ def request_rows(model, at: float | None = None) -> tuple:
     return tuple(sorted(rows, key=lambda item: -item[5]))
 
 
-def props_from_model(model) -> BoardProps:
+def props_from_model(model, at: float | None = None) -> BoardProps:
     """Board props derived from live facts rather than from the mock fixtures.
 
     Same `BoardProps`, different origin, which is the whole point of the props work in step 4: the
@@ -326,7 +355,12 @@ def props_from_model(model) -> BoardProps:
         fixtures,
         capacity_frac=(model.pool.reserved / model.pool.budget) if model.pool.budget else 0.0,
         lanes=lanes or fixtures.lanes,
-        requests=request_rows(model),
+        requests=request_rows(model, at=at),
+        alarms=alarm_rows(model, at=at),
+        # The session URL is required content, so it outranks every decorative field on this
+        # value: absent a session the mockup's placeholder must not masquerade as a real token.
+        token=(model.session.url if model.session and model.session.url
+               else fixtures.token),
         images=model.images,
         # Image counters are the one live figure the throughput card shows today.
         calm_quiet=fixtures.calm_quiet,
@@ -407,7 +441,7 @@ def distribute(total, weights, gap):
 USABLE_BAND = 4
 
 
-def plan(W, H, draining=False, cards=None, bands=None):
+def plan(W, H, draining=False, cards=None, bands=None, token=None):
     # Geometry hints and band membership both arrive from the registry rather than being read out of
     # the module namespace, which is what lets a card declared by a module be placed by the same
     # code
@@ -431,7 +465,8 @@ def plan(W, H, draining=False, cards=None, bands=None):
     # a second footer row is bought, not given: it is there when the token cannot
     # share one line with even the shortest *named* legend, and the terminal has a
     # row to spare. Below 30 rows the board's own content outranks the legend.
-    named_min = max(run_width(i) for i in KEYS[2]) * len(KEYS[2]) + run_width(TOKEN_TEXT)
+    named_min = (max(run_width(i) for i in KEYS[2]) * len(KEYS[2])
+                 + run_width(token or TOKEN_TEXT))
     footer = 2 if (H >= 30 and (W >= 96 or W < named_min)) else 1
     ticker = 1 if H >= 20 else 0
     room = H - header - banner - footer - ticker
@@ -1079,7 +1114,6 @@ DRAW = REGISTRY.painters()
 
 # --------------------------------------------------------------------- board --
 
-TOKEN_TEXT = "http://127.0.0.1:5494/#token=<redacted-in-mockup>"
 
 
 def too_small_notice(cv, W, H, m):
@@ -1095,7 +1129,7 @@ def draw_board(W, H, g, reg=None, draining=False, quiet=False, p=None, cache=Non
     p = p if p is not None else props_from_fixtures()
     cv = Canvas(W, H)
     rects, dropped, m = plan(W, H, draining, cards=REGISTRY.layout(),
-                             bands=REGISTRY.bands())
+                             bands=REGISTRY.bands(), token=p.token)
     if m["too_small"]:
         too_small_notice(cv, W, H, m)
         return cv
@@ -1178,7 +1212,7 @@ def draw_board(W, H, g, reg=None, draining=False, quiet=False, p=None, cache=Non
     # legend shrinks to fit — never the other way round. With a second footer row
     # the token moves there and the legend gets the whole first row, which is what
     # buys the fully named legend at 160 columns instead of an abbreviated one.
-    tok = f"{g['key']} {TOKEN_TEXT}"
+    tok = f"{g['key']} {p.token}"
     keep_tok = run_width(tok) + 4 <= W - 2
     tok_room = 0 if (two and keep_tok) else (run_width(tok) + 2 if keep_tok else 0)
     keys_room = W - 4 - tok_room

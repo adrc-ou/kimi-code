@@ -178,5 +178,97 @@ class TheModelBridgeIsHonest(unittest.TestCase):
         self.assertEqual(props.capacity_frac, 0.0)
 
 
+class AlarmsReachTheCard(unittest.TestCase):
+    """A derived alarm must land on the ALARMS card, or the fold is a private diary entry."""
+
+    def props_with(self, *alarms):
+        sys.path.insert(0, str(ROOT / "dashboard"))
+        import board
+        from ui.replay import model_from_report
+
+        model, _missing = model_from_report(_payload())
+        return board.props_from_model(model.merged(alarms=alarms), at=100.0)
+
+    def test_a_real_alarm_replaces_the_mockup_rows(self):
+        from ui.model.dashboard import Alarm
+
+        props = self.props_with(Alarm("pool-almost-gone", "alarm", "332,400 of 332,500",
+                                      first_seen=40.0, label="in-flight pool"))
+        self.assertEqual(len(props.alarms), 1, "the mock rows came back alongside a real one")
+        label, text, age = props.alarms[0]
+        self.assertEqual((label, text[0]), ("in-flight pool", "332,400 of 332,500"))
+        self.assertEqual(age, 60.0, "the age is measured against the fold, not stored stale")
+
+    def test_the_worst_condition_is_listed_first(self):
+        from ui.model.dashboard import Alarm
+
+        props = self.props_with(Alarm("a", "info", "late but first seen", first_seen=1.0),
+                               Alarm("b", "alarm", "the one to read", first_seen=90.0),
+                               Alarm("c", "warn", "middle", first_seen=2.0))
+        self.assertEqual([row[0] for row in props.alarms], ["b", "c", "a"])
+
+    def test_an_alarm_with_no_label_shows_words_not_a_key(self):
+        from ui.model.dashboard import Alarm
+
+        props = self.props_with(Alarm("policy-drift", "alarm", "detail", first_seen=1.0))
+        self.assertEqual(props.alarms[0][0], "policy drift")
+        self.assertNotIn("policy-drift", props.alarms[0][0])
+
+    def test_no_alarms_leaves_the_card_calm_rather_than_empty(self):
+        from ui.model.dashboard import Alarm
+
+        quiet = self.props_with()
+        noisy = self.props_with(Alarm("x", "alarm", "t", first_seen=1.0))
+        self.assertEqual(quiet.alarms, ())
+        self.assertEqual(len(noisy.alarms), 1, "the card holds its space either way")
+
+
+class TheTokenIsOnTheScreen(unittest.TestCase):
+    """The session URL is required content: the legend shrinks for it, never the reverse.
+
+    It is also the one figure on the board that a test could satisfy by accident, because the
+    mockup's placeholder is a plausible-looking URL. So the assertion is on the *report's* string
+    replacing the mock's, and on the mock's placeholder surviving when there is no session at all
+    rather than an empty field being drawn where a credential belongs.
+    """
+
+    def props_with(self, session=None):
+        sys.path.insert(0, str(ROOT / "dashboard"))
+        import board
+        from ui.replay import model_from_report
+
+        model, _missing = model_from_report(_payload())
+        return board.props_from_model(model.merged(session=session))
+
+    def test_the_real_url_replaces_the_placeholder(self):
+        from ui.model.dashboard import SessionFacts
+
+        real = "http://localhost:5494/#token=AbCdEf0123456789AbCdEf0123456789AbCdEf01234"
+        props = self.props_with(SessionFacts(token="AbCdEf", url=real, instance_id="i",
+                                             workspace="/w", agent_lane="long"))
+        self.assertEqual(props.token, real)
+        self.assertNotIn("redacted-in-mockup", props.token)
+
+    def test_no_session_keeps_the_placeholder_rather_than_blanking_the_row(self):
+        props = self.props_with(None)
+        self.assertIn("redacted-in-mockup", props.token,
+                      "an empty token slot reads as a layout bug, not as an unknown session")
+
+    def test_the_token_length_drives_the_footer_budget(self):
+        """A 44-character token does not fit where a 22-character placeholder did.
+
+        `plan` decides between one footer row and two partly by measuring the token, so a header
+        that painted the real string while laying out against the mock would clip the legend.
+        """
+        sys.path.insert(0, str(ROOT / "dashboard"))
+        import board
+
+        # 90 columns: the placeholder leaves the legend one row, a long token buys a second.
+        narrow = board.plan(90, 30, False, token="x" * 20)[2]["footer"]
+        wide = board.plan(90, 30, False, token="x" * 120)[2]["footer"]
+        self.assertEqual((narrow, wide), (1, 2),
+                         "plan laid out against a token it was never given")
+
+
 if __name__ == "__main__":
     unittest.main()

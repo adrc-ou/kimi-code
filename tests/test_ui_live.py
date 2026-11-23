@@ -19,9 +19,11 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from ui.app import live  # noqa: E402
 from ui.model import dashboard  # noqa: E402
-from ui.source.base import STALE_AFTER, Reading  # noqa: E402
+from ui.source.base import STALE_AFTER, Reading, Source  # noqa: E402
 
 FIXTURES = Path(__file__).parent / "fixtures"
+
+BANNER = (  "  Local:    http://localhost:5494/#token=fixtureTokenValue000000000000000000\n")
 
 
 def model_with(reserved, budget=332_500, services=()):
@@ -209,6 +211,144 @@ class EventsAreTransitions(unittest.TestCase):
         self.assertIn("ok -> failed", events[0].text)
         self.assertEqual(live.events_from(after, after, at=5.0), ())
 
+
+class FakeSource(Source):
+    """A source whose answer is whatever the test says.
+
+    Subclasses the real thing rather than duck-typing it, because `next_delay` -- the backoff a
+    failing source is expected to apply -- is the behaviour two of these tests are about, and
+    restating it here would have them check a copy instead of the mechanism.
+    """
+
+    reason = "test only"
+    _serial = 0
+
+    def __init__(self, value=None, ok=True):
+        FakeSource._serial += 1
+        # Distinct names, because SourceLoop keys its schedule and its failure count by name and
+        # two sources called "fake" would share one backoff.
+        self.name = f"fake-{FakeSource._serial}"
+        self.value = value
+        self.ok = ok
+        self.asks = 0
+        super().__init__()
+
+    def read(self):
+        self.asks += 1
+        if self.ok:
+            return Reading(source=self.name, ok=True, value=self.value)
+        return Reading(source=self.name, ok=False, error="refused")
+
+
+class FakeTerminal:
+    """A `wait` that replays scripted messages and records the deadline it was given."""
+
+    def __init__(self, script=()):
+        self.script = list(script)
+        self.timeouts = []
+
+    def __call__(self, timeout=None):
+        self.timeouts.append(timeout)
+        return self.script.pop(0) if self.script else None
+
+
+class ThePollerWakesWhenSourcesSaidTheyWould(unittest.TestCase):
+    def board(self, *sources):
+        return live.LiveBoard(sources, clock=lambda: 0.0)
+
+    def test_a_source_at_its_deadline_produces_a_reading(self):
+        source = FakeSource({"counters": {}, "lanes": {}})
+        poller = live.Poller(self.board(source), FakeTerminal(), clock=lambda: 0.0)
+        message = poller()
+        self.assertIsNotNone(message, "a due source woke nothing")
+        self.assertEqual(source.asks, 1)
+
+    def test_a_terminal_wake_up_is_carried_before_any_poll(self):
+        from ui.shell.loop import Keypress
+
+        source = FakeSource({})
+        terminal = FakeTerminal([Keypress(text="r")])
+        poller = live.Poller(self.board(source), terminal, clock=lambda: 0.0)
+        self.assertIsInstance(poller(), Keypress)
+        self.assertEqual(source.asks, 0, "a keypress must not also cost a poll")
+
+    def test_the_deadline_asked_of_the_terminal_is_the_sources_own(self):
+        source = FakeSource({})
+        source.interval = 4.0
+        terminal = FakeTerminal()
+        clock = {"t": 0.0}
+        poller = live.Poller(self.board(source), terminal, clock=lambda: clock["t"])
+        poller()
+        self.assertEqual(terminal.timeouts[0], 0.0, "the first poll is due immediately")
+        clock["t"] = 1.0
+        poller()
+        self.assertEqual(terminal.timeouts[-1], 3.0,
+                         "the wait must be exactly what is left, not a fixed tick")
+
+    def test_a_source_that_keeps_failing_is_asked_less_not_more(self):
+        source = FakeSource(ok=False)
+        poller = live.Poller(self.board(source), FakeTerminal(), clock=lambda: 0.0)
+        poller()
+        self.assertEqual(source.asks, 1)
+        self.assertGreater(poller.next_wait(), 0.0,
+                           "a refused source came back on the same cadence")
+
+    def test_a_queued_reading_is_handed_over_without_asking_again(self):
+        """Everything due is polled in one pass, then delivered one message at a time.
+
+        The pass is what makes the second source's `asks` reach one before its reading is handed
+        over; the point of the queue is that the *next* wake-up costs nothing, so a source that
+        answers in milliseconds still gets exactly one request per interval.
+        """
+        first, second = FakeSource({}), FakeSource({})
+        poller = live.Poller(self.board(first, second), FakeTerminal(), clock=lambda: 0.0)
+        poller()
+        self.assertEqual(poller.next_wait(), 0.0, "a queued reading must not cost a full interval")
+        self.assertEqual((first.asks, second.asks), (1, 1), "one pass polled both")
+        poller()
+        self.assertEqual((first.asks, second.asks), (1, 1), "the queue was drained, not re-asked")
+
+
+class TheSessionFoldsAlongsideTheProxy(unittest.TestCase):
+    """Two sources, one model, and neither fold erasing the other.
+
+    This is the case a per-source test cannot reach: the proxy poll arrives second and would
+    overwrite the header if `merge_facts` rebuilt the whole model instead of the fields it owns.
+    """
+
+    def report(self):
+        return json.loads(json.dumps({
+            "counters": {}, "lanes": {}, "stats": {}, "image_eviction": {}, "recovery": {}}))
+
+    def test_a_session_reading_lands_on_the_model(self):
+        from ui.source.session import SessionSource
+
+        source = SessionSource(lambda: BANNER, facts={"instance_id": "eda3f4",
+                                                     "workspace": "/w", "agent_lane": "long"})
+        board = live.LiveBoard((), clock=lambda: 5.0)
+        board.apply(Reading(source="proxy", ok=True, value=self.report()))
+        board.apply(Reading(source="session", ok=True, value=source.read().value))
+        self.assertEqual(board.model.session.agent_lane, "long")
+        self.assertEqual(board.model.session.token, BANNER.split("token=")[1].strip())
+        self.assertIn("#token=", board.model.session.url)
+
+    def test_the_proxy_poll_that_follows_does_not_erase_the_header(self):
+        from ui.source.session import SessionSource
+
+        facts = SessionSource(lambda: BANNER, facts={"instance_id": "i", "workspace": "/w",
+                                                    "agent_lane": "long"}).read().value
+        board = live.LiveBoard((), clock=lambda: 5.0)
+        board.apply(Reading(source="session", ok=True, value=facts))
+        board.apply(Reading(source="proxy", ok=True, value=self.report()))
+        self.assertIsNotNone(board.model.session)
+        self.assertEqual(board.model.session.agent_lane, "long")
+
+    def test_an_unregistered_source_is_reported_not_swallowed(self):
+        board = live.LiveBoard((), clock=lambda: 5.0)
+        board.apply(Reading(source="thermostat", ok=True, value={}))
+        self.assertIn("missing-no-folder-for-thermostat",
+                      {a.alarm_id for a in board.model.alarms},
+                      "a source nobody folds for was accepted without saying so")
 
 if __name__ == "__main__":
     unittest.main()
