@@ -224,7 +224,23 @@ def _fold_session(model, reading: Reading):
     return fold_session(model, reading.value or {}), ()
 
 
-FOLD = {"proxy": _fold_proxy, "session": _fold_session}
+def _fold_compose(model, reading: Reading):
+    """Merge container facts by service name, so a poll never doubles the list.
+
+    Compose and the proxy both report services and they overlap -- the proxy names the policy and
+    any local engine, Compose names the containers those live in -- which is why this is a merge by
+    name rather than a concatenation. A board that polled both on a timer and appended would grow
+    its health summary by a dozen rows a minute until the count meant nothing.
+    """
+    from ui.model.dashboard import merge_services
+
+    # The origin is passed, not read off the rows: an empty answer from Compose must still be
+    # attributable, or "no containers" would be indistinguishable from "did not reply".
+    return model.merged(services=merge_services(
+        model.services, tuple(reading.value or ()), origin=reading.source)), ()
+
+
+FOLD = {"proxy": _fold_proxy, "session": _fold_session, "compose": _fold_compose}
 
 
 def fold_reading(model, reading: Reading):

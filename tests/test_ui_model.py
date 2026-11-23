@@ -169,5 +169,59 @@ class MessagesDeclareTheirReach(unittest.TestCase):
         self.assertIsInstance(m.at, float)
 
 
+class ServicesMergeBySource(unittest.TestCase):
+    """A health summary is only worth reading if absence can reach it.
+
+    The interesting case is not two sources agreeing about a service, it is one source *stopping*
+    to mention a container. Merging by name alone keeps the last row forever, so the board would go
+    on promising "6 services healthy" about a stack that now runs five.
+    """
+
+    def facts(self, origin, *names, state="ok"):
+        return tuple(model.ServiceFacts(name=n, state=state, origin=origin) for n in names)
+
+    def merge(self, existing, incoming, origin=""):
+        return model.merge_services(existing, incoming, origin=origin)
+
+    def test_a_service_a_source_stopped_reporting_disappears(self):
+        before = self.facts("compose", "kimi-agent", "model-proxy", "searxng")
+        after = self.merge(before, self.facts("compose", "kimi-agent", "model-proxy"))
+        self.assertEqual([s.name for s in after], ["kimi-agent", "model-proxy"])
+
+    def test_one_source_losing_a_service_does_not_touch_another_sounds(self):
+        before = self.facts("compose", "kimi-agent") + self.facts("proxy", "policy")
+        after = self.merge(before, (), origin="compose")
+        self.assertEqual([s.name for s in after], ["policy"])
+
+    def test_an_unattributed_answer_replaces_nothing(self):
+        """The one case where "not reported" must NOT mean gone.
+
+        An incoming set carrying no origin says nothing about who reported what, so concluding
+        that every previously-known service has vanished would blank the card on a single
+        malformed poll. Absence is only evidence when it comes from a named source.
+        """
+        before = self.facts("compose", "kimi-agent") + self.facts("proxy", "policy", "engine:mlx")
+        after = self.merge(before, ())
+        self.assertEqual(len(after), 3)
+
+    def test_merging_the_same_answer_twice_does_not_grow_the_list(self):
+        once = self.merge((), self.facts("compose", "a", "b"))
+        twice = self.merge(once, self.facts("compose", "a", "b"))
+        self.assertEqual([s.name for s in twice], ["a", "b"])
+
+    def test_a_service_that_started_failing_is_replaced_not_appended(self):
+        before = self.facts("compose", "searxng")
+        after = self.merge(before, self.facts("compose", "searxng", state="failed"))
+        self.assertEqual((len(after), after[0].state), (1, "failed"))
+
+    def test_the_health_counts_add_up_after_a_replacement(self):
+        before = self.facts("compose", "a", "b", "c")
+        merged_state = model.empty().merged(services=self.merge(
+            before, self.facts("compose", "a", "b", state="failed"), origin="compose"))
+        # `c` is gone because compose stopped reporting it, so it is neither healthy nor failing --
+        # it is absent, and a summary that counted it as healthy is the bug this whole merge is for.
+        self.assertEqual((merged_state.healthy_services, merged_state.failing_services), (0, 2))
+
+
 if __name__ == "__main__":
     unittest.main()

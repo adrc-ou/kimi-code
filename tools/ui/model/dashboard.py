@@ -164,6 +164,11 @@ class ServiceFacts:
     state: str                      # ok | degraded | failed | unknown
     since: float = 0.0
     detail: str = ""
+    #: Which source reported this service. Needed because a merge that only replaces by name can
+    #: never *remove* one: a container deleted from the plan would keep its last-known-healthy row
+    #: on the board for the rest of the session, which is the specific lie a health summary exists
+    #: not to tell. Each source replaces the whole set it owns and leaves its neighbours'.
+    origin: str = ""
 
     @property
     def failed(self) -> bool:
@@ -311,16 +316,26 @@ def is_sequence(value: Any) -> bool:
 
 
 def merge_services(
-    existing: tuple[ServiceFacts, ...], incoming: tuple[ServiceFacts, ...]
+    existing: tuple[ServiceFacts, ...], incoming: tuple[ServiceFacts, ...], *,
+    origin: str = ""
 ) -> tuple[ServiceFacts, ...]:
-    """Update services by name, keeping the order they were first seen in.
+    """Replace one source's services wholesale, keeping the order they were first seen in.
 
     Two sources report services -- Compose names the containers, the proxy names the policy and any
-    local engine -- and a board that polled both on a timer would otherwise accumulate a fresh copy
-    of every entry on every pass. Replacing by name is what makes the merge idempotent, and
-    idempotence is what lets one call serve both the first read and the hundredth.
+    local engine -- so a merge must be per-source or a board polling both on a timer accumulates a
+    fresh copy of every entry on every pass.
+
+    It replaces rather than updates-by-name for the other half of the same reason: the *absence* of
+    a service from a source's latest answer is a fact about that service. A container dropped from
+    the plan stops appearing in `compose ps`, and an update-only merge would keep showing its
+    last-known-healthy row on the board indefinitely. Within one source, "not reported this time"
+    means gone -- which is why `origin` is a parameter and not inferred from the rows. An empty
+    answer still has to say who gave it, or "compose reported no containers" and "compose did not
+    answer" collapse into the same call, and the first would have to be treated as the second.
     """
-    merged: dict[str, ServiceFacts] = {item.name: item for item in existing}
+    replaced = {origin} if origin else {item.origin for item in incoming if item.origin}
+    merged: dict[str, ServiceFacts] = {
+        item.name: item for item in existing if item.origin not in replaced}
     for item in incoming:
         merged[item.name] = item
     return tuple(merged.values())

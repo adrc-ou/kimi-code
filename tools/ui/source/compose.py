@@ -20,6 +20,7 @@ thin shell around it. That is what makes the interesting cases testable without 
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import subprocess
 from typing import Any
@@ -67,7 +68,12 @@ class ComposeSource(Source):
             # Compose's own error text can name host paths; report the status, not the prose.
             return Reading(source=self.name, ok=False,
                            error=f"compose ps exited {proc.returncode}")
-        return Reading(source=self.name, ok=True, value=parse(proc.stdout, self.one_shot))
+        services = parse(proc.stdout, self.one_shot)
+        # Tagged here rather than inside `parse`, which is pure and shared with the tests: the
+        # origin is which *source* said it, and only the source knows that about itself.
+        return Reading(source=self.name, ok=True,
+                       value=tuple(dataclasses.replace(s, origin=self.name)
+                                   for s in services))
 
 
 def parse(text: str, one_shot: tuple[str, ...] = ()) -> tuple[ServiceFacts, ...]:

@@ -188,8 +188,8 @@ def parse_services(payload: dict[str, Any]) -> tuple[ServiceFacts, ...]:
             state = "failed"
         elif recovery.get("reloading") or recovery.get("backoff"):
             state = "degraded"
-        out.append(ServiceFacts(name="policy", state=state,
-                                detail=str(recovery.get("reason", ""))))
+        out.append(ServiceFacts(name="policy", state=state, detail=str(recovery.get("reason", "")),
+                                origin="proxy"))
     for engine_id, engine in sorted((payload.get("engines") or {}).items()):
         if not isinstance(engine, dict):
             continue
@@ -197,7 +197,7 @@ def parse_services(payload: dict[str, Any]) -> tuple[ServiceFacts, ...]:
         out.append(ServiceFacts(name=f"engine:{engine_id}",
                                 state="ok" if status in {"ready", "valid", "verified"}
                                 else "failed" if status in {"failed", "fatal"} else "unknown",
-                                detail=status))
+                                detail=status, origin="proxy"))
     return tuple(out)
 
 
@@ -254,7 +254,7 @@ def merge_facts(base: DashboardModel, payload: dict[str, Any]
         pool=pool,
         lanes=lanes or base.lanes,
         images=parse_eviction(payload),
-        services=merge_services(base.services, parse_services(payload)),
+        services=merge_services(base.services, parse_services(payload), origin="proxy"),
         alarms=base.alarms,
         requests=requests,
         waiting=tuple(row.key for row in requests if row.state == "waiting"),
