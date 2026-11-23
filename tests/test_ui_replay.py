@@ -270,5 +270,53 @@ class TheTokenIsOnTheScreen(unittest.TestCase):
                          "plan laid out against a token it was never given")
 
 
+class TheStackCardSaysWhatTheStackDid(unittest.TestCase):
+    """The card used to carry its own list and mark every entry healthy.
+
+    Asserted at the props level and again on a drawn frame, because the first proves the fold and
+    only the second proves the painter reads it -- a card wired to the model that still painted
+    `True` for every row would pass the first test and lie on screen.
+    """
+
+    def props_with(self, *services):
+        sys.path.insert(0, str(ROOT / "dashboard"))
+        import board
+        from ui.model.dashboard import ServiceFacts
+        from ui.replay import model_from_report
+
+        model, _missing = model_from_report(_payload())
+        return board.props_from_model(
+            model.merged(services=tuple(ServiceFacts(n, s, origin="compose")
+                                        for n, s in services)))
+
+    def test_only_the_services_a_source_named_reach_the_card(self):
+        props = self.props_with(("kimi-agent", "ok"), ("searxng", "failed"))
+        self.assertEqual([row[0] for row in props.services], ["kimi-agent", "searxng"])
+        self.assertEqual([row[1] for row in props.services], [True, False])
+
+    def test_a_failing_service_changes_the_drawn_frame(self):
+        sys.path.insert(0, str(ROOT / "dashboard"))
+        import board
+        from ui.glyph.tier import NF_G
+
+        quiet = self.props_with(("kimi-agent", "ok"), ("searxng", "ok"))
+        broken = self.props_with(("kimi-agent", "ok"), ("searxng", "failed"))
+        before = board.draw_board(160, 48, NF_G, p=quiet).fingerprint()
+        after = board.draw_board(160, 48, NF_G, p=broken).fingerprint()
+        self.assertNotEqual(before, after,
+                            "the card took the service list and ignored it")
+
+    def test_the_mock_picture_is_unchanged_by_the_wiring(self):
+        """The golden grids are the contract; the mock roster must survive the refactor exactly."""
+        sys.path.insert(0, str(ROOT / "dashboard"))
+        import board
+
+        props = board.props_from_fixtures()
+        self.assertEqual([row[0] for row in props.services],
+                         ["kimi-agent", "model-proxy", "searxng", "search-adapter",
+                          "searxng-init", "state-init"])
+        self.assertTrue(all(row[1] for row in props.services))
+
+
 if __name__ == "__main__":
     unittest.main()

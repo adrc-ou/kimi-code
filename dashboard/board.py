@@ -199,6 +199,10 @@ class BoardProps:
     calm_ink: str
     images: object
     token: str = TOKEN_TEXT
+    #: (name, healthy, age). The mock picture is six containers, all passing, with the one-shot
+    #: state-initialiser drawn faintly; a live board replaces the whole list with what Compose and
+    #: the proxy reported, and the counts above are derived from it rather than restated.
+    services: tuple = ()
 
 
 
@@ -357,6 +361,10 @@ def props_from_model(model, at: float | None = None) -> BoardProps:
         lanes=lanes or fixtures.lanes,
         requests=request_rows(model, at=at),
         alarms=alarm_rows(model, at=at),
+        # Only the services some source actually named. A board polling just the proxy shows the
+        # policy and any engine, not the six containers Compose would report -- so the list shrinks
+        # to what is known rather than back-filling the mockup's roster.
+        services=tuple((s.name, s.state == "ok", 0.0) for s in model.services),
         # The session URL is required content, so it outranks every decorative field on this
         # value: absent a session the mockup's placeholder must not masquerade as a real token.
         token=(model.session.url if model.session and model.session.url
@@ -380,6 +388,9 @@ def props_from_fixtures() -> BoardProps:
         bar_cols=dict(BAR_COLS),
         lanes=tuple(LANES),
         alarms=tuple(ALARMS_NOW),
+        services=tuple((n, True, .12 if n == "state-init" else 0.0) for n in (
+            "kimi-agent", "model-proxy", "searxng", "search-adapter",
+            "searxng-init", "state-init")),
         calm_art=CALM_ART,
         calm_quiet=CALM_QUIET,
         calm_ink=CALM_INK,
@@ -1055,15 +1066,23 @@ def alarms_list(cv, ix, iy, iw, last, g, items):
 
 def d_stack(cv, x, y, w, h, g, p):
     ix, iy, iw, ih = card(cv, x, y, w, h, g, title=f"{g['stack']} STACK", accent=GRN)
-    names = ["kimi-agent", "model-proxy", "searxng", "search-adapter",
-             "searxng-init", "state-init"]
+    # (name, healthy, age-for-the-stale-tint) per service, from the model. This card used to carry
+    # its own list and pass `True` for every entry, which in live mode meant it promised six
+    # healthy containers whatever the stack was doing -- the one place on the board where a row
+    # could not be traced to a source.
+    services = list(p.services)
+    names = [s[0] for s in services]
+    healthy = {s[0]: s[1] for s in services}
+    stale_at = {s[0]: (s[2] if len(s) > 2 else 0.0) for s in services}
+    failing = sum(1 for s in services if not s[1])
     percol = 2 if iw >= 40 else 1
     if (y + h - 2) - iy + 1 < -(-len(names) // percol):
         # too short for the list: the rollup is the fact that matters
         status_mark(cv, ix, iy, longest(iw - 2, "all services healthy", "all healthy"),
-                    True, g)
+                    not failing, g)
         if iy + 1 <= y + h - 2:
-            cv.fit(ix, iy + 1, longest(iw, "6 checked   0 failing", "6 healthy"), fg=DIM)
+            cv.fit(ix, iy + 1, longest(iw, f"{len(names)} checked   {failing} failing",
+                                       f"{len(names)} healthy"), fg=DIM)
         if iy + 2 <= y + h - 2:
             cv.fit(ix, iy + 2, longest(iw, "full tool pass 41m ago", "full 41m ago"),
                    fg=FAINT)
@@ -1074,8 +1093,8 @@ def d_stack(cv, x, y, w, h, g, p):
         if iy + row > y + h - 2:
             break
         half = iw // percol
-        status_mark(cv, ix + col * half, iy + row, n[:max(0, half - 4)], True, g,
-                        stale_t=.12 if n == "state-init" else 0.0)
+        status_mark(cv, ix + col * half, iy + row, n[:max(0, half - 4)], healthy[n], g,
+                        stale_t=stale_at.get(n, 0.0))
     used = iy + -(-len(names) // percol)
     if used <= y + h - 3 and iw >= 26:
         # one source of truth: the strip length and the caption are the same number

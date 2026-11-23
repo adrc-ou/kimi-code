@@ -791,8 +791,12 @@ Kimi mints the token at agent start and the harness tears the container down whe
 a re-read could only ever find a different session or nothing, and showing a stale token as current is
 the failure worth designing against.
 
-Folding is a table now (`ui.app.live.FOLD`), and a source with no registered folder is reported as a
-missing field rather than passed over. A board that quietly ignored a poll would show exactly the
+Three sources fold now -- proxy, compose, session -- through a table (`ui.app.live.FOLD`), and a
+source with no registered folder is reported as a missing field rather than passed over. Services
+merge per *origin* rather than by name alone, because a container dropped from the plan stops
+appearing in `compose ps` and an update-only merge would leave its last-known-healthy row on the
+board for the rest of the session; `origin` is a parameter rather than read off the rows so that an
+empty answer is still attributable, or "no containers" and "did not reply" collapse together. A board that quietly ignored a poll would show exactly the
 facts it already had and look entirely healthy.
 
 Two pixel decisions the operator had left open are made, both reversible by re-capturing the
