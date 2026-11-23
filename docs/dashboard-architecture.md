@@ -943,11 +943,13 @@ those, step 7d and 7e -- the launcher and the launch flow -- which need a host w
 Six of the honesty defects found so far had one shape: a painter held a literal and the board looked
 correct because nothing ever fed it a different value. They surface only when real data reaches the
 screen, so this is the standing list of where that is still true -- checked by grep rather than by
-memory, and each one is a painter change, not missing plumbing.
+memory. The right-hand column says which kind of fix each needs, and they are not all the same: some
+only need a value threaded into the painter, and one needs an aggregation the model does not have
+yet.
 
 | Where | Literal | The real value, and where it already is |
 | --- | --- | --- |
-| `d_lanes` reserved-meter pairs | per-lane `(held, 332500)` table | `model.lanes[*].reservation`, and `model.pool.budget` for the denominator |
+| `d_lanes` reserved-meter pairs | per-lane `(held, cap)` table | **not a threading fix.** The denominator is `model.pool.budget`, but the `held` half has no field anywhere: `LaneFacts.reservation` is that lane's *ceiling*, not what it currently holds, so the mock's per-lane figures are invented numbers with nothing to replace them. The only real source is summing the live rows' own reservations per lane -- the `/inflight` table already carries them, but nothing aggregates them. Plumbing, then a painter change. |
 | `d_lanes` two footer lines | `965,536 worst case`, `332,500 in flight in total` | the agent lane's `reservation`; `pool.budget` |
 | `d_lanes` conversation line | `conversation 41a2   63 turns   1.24M in / 318k out   12 evictions` | the correlation key and per-conversation roll-up from `/inflight` (the proxy has no session identity -- see the note in `ui.source.inflight`) |
 | `d_throughput` totals line | `1,284 requests`, `12 retried`, `0 refused` | `model.totals`, already folded from `/inflight` |
