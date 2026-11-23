@@ -199,6 +199,12 @@ class BoardProps:
     calm_ink: str
     images: object
     token: str = TOKEN_TEXT
+    #: (reserved, budget) in tokens. The card used to hold the budget as a literal and rebuild the
+    #: reserved figure by multiplying the fraction back out, so a live board polling a different
+    #: allowance printed the mock's number beside a correct percentage -- two claims in one border
+    #: that only agreed on the fixture. The pair is carried so neither half is derived from the
+    #: other, and so `round()` cannot quietly move the last digit.
+    capacity: tuple = ()
     #: (name, healthy, age). The mock picture is six containers, all passing, with the one-shot
     #: state-initialiser drawn faintly; a live board replaces the whole list with what Compose and
     #: the proxy reported, and the counts above are derived from it rather than restated.
@@ -365,6 +371,7 @@ def props_from_model(model, at: float | None = None) -> BoardProps:
         # policy and any engine, not the six containers Compose would report -- so the list shrinks
         # to what is known rather than back-filling the mockup's roster.
         services=tuple((s.name, s.state == "ok", 0.0) for s in model.services),
+        capacity=(model.pool.reserved, model.pool.budget),
         # The session URL is required content, so it outranks every decorative field on this
         # value: absent a session the mockup's placeholder must not masquerade as a real token.
         token=(model.session.url if model.session and model.session.url
@@ -388,6 +395,7 @@ def props_from_fixtures() -> BoardProps:
         bar_cols=dict(BAR_COLS),
         lanes=tuple(LANES),
         alarms=tuple(ALARMS_NOW),
+        capacity=(226_410, 332_500),
         services=tuple((n, True, .12 if n == "state-init" else 0.0) for n in (
             "kimi-agent", "model-proxy", "searxng", "search-adapter",
             "searxng-init", "state-init")),
@@ -567,7 +575,8 @@ def d_capacity(cv, x, y, w, h, g, p):
     # the figures are derived from the same number as the headline, and not written
     # out beside it: a card that prints 99.7% above "226,410 / 332,500" is two mocks
     # wearing one border, and that is exactly the inconsistency a static demo hides
-    val = f"{round(332500 * frac):,} / 332,500"
+    reserved, budget = p.capacity or (round(332_500 * frac), 332_500)
+    val = f"{reserved:,} / {budget:,}"
     # thirteen interior rows is what the big readout costs: five for itself, four for
     # a plot that still reads as a plot, three meters, and the seam between them.
     # Below that the number is worth more as text than as an ornament.
@@ -578,9 +587,9 @@ def d_capacity(cv, x, y, w, h, g, p):
         # the figures keep the graph's right edge, not the card's: the plot below is
         # what they describe, and the two must end on the same column
         room = ix + iw - col - 1
-        right = longest(room, val, f"{332500 * frac / 1000:.1f}k / 332.5k",
-                        f"{332500 * frac / 1000:.1f}k/332.5k",
-                        f"{332500 * frac / 1000:.1f}k")
+        right = longest(room, val, f"{reserved / 1000:.1f}k / {budget / 1000:.1f}k",
+                        f"{reserved / 1000:.1f}k/{budget / 1000:.1f}k",
+                        f"{reserved / 1000:.1f}k")
         if right and run_width(right) + 2 <= room:
             cv.right(ix + iw, iy + 1, right, fg=TXT)
             # the label is a caption for the figure, not a field beside it: it hangs
@@ -600,8 +609,8 @@ def d_capacity(cv, x, y, w, h, g, p):
                              val2, "226.4k / 332.5k", "226.4k"), fg=TXT)
         else:
             cv.fit(ix, iy, longest(iw, f"reserved {val}  {pct}",
-                                   f"reserved {332500 * frac / 1000:.1f}k/332.5k",
-                                   f"{332500 * frac / 1000:.1f}k / 332.5k"), fg=TXT)
+                                   f"reserved {reserved / 1000:.1f}k/{budget / 1000:.1f}k",
+                                   f"{reserved / 1000:.1f}k / {budget / 1000:.1f}k"), fg=TXT)
     budget = last - top + 1
     want_meters = 3 if iw >= 24 else 0
     want_notes = max(0, min(2, CHART_RESERVE - want_meters - 1))

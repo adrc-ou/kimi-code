@@ -8,6 +8,7 @@ still produces a board. They run over the same seven shapes the mockup was appro
 plus a sweep of the whole size range.
 """
 
+import dataclasses
 import itertools
 import sys
 import unittest
@@ -290,6 +291,41 @@ class SelfTest(unittest.TestCase):
         diffs = spec.parity([("c", None, good)], [("c", None, bad)])
         self.assertTrue(diffs, "a colour change at a corner went unnoticed")
 
+
+class TheCapacityFiguresAreNotReconstructed(unittest.TestCase):
+    """The card used to print its budget as a literal and multiply the reserved half back out.
+
+    A budget of 332,500 therefore appeared on a board polling any other allowance, and the pair
+    shown together was not the pair anyone had reported -- the mock read 226,433 where the report
+    said 226,410, and both were on screen in different frames.
+    """
+
+    def frame(self, capacity):
+        import board
+        from ui.glyph.tier import NF_G
+
+        props = board.props_from_fixtures()
+        props = dataclasses.replace(props, capacity=capacity)
+        return board.draw_board(160, 48, NF_G, p=props).plain()
+
+    def test_the_reported_budget_is_the_one_printed(self):
+        out = self.frame((123_456, 999_999))
+        self.assertIn("123,456 / 999,999", out)
+        # Pinned to the pair rather than to "332,500" anywhere: the LANES card and the chart axis
+        # still carry their own mock budget, and this card cannot fix those without its own wiring.
+        self.assertNotIn("226,410 / 332,500", out, "the painter still holds its own allowance")
+
+    def test_neither_half_is_derived_from_the_other(self):
+        """Two pairs with the same fraction must print different figures."""
+        import board
+        from ui.glyph.tier import NF_G
+
+        same_frac = dataclasses.replace(board.props_from_fixtures(),
+                                              capacity=(166_250, 332_500))
+        other = dataclasses.replace(board.props_from_fixtures(),
+                                          capacity=(1_662_500, 3_325_000))
+        self.assertIn("166,250 / 332,500", board.draw_board(160, 48, NF_G, p=same_frac).plain())
+        self.assertIn("1,662,500 / 3,325,000", board.draw_board(160, 48, NF_G, p=other).plain())
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
