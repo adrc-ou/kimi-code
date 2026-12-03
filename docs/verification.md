@@ -389,8 +389,24 @@ which is what a retry horizon longer than the client's timeout looks like. Once 
 failed the same generation several times, `failed-<recovery-id>.txt` beside the log holds the
 request whole. The recovery ID persists across reconnects while its bounded tracking entry
 exists; use `recovery=<id>` to follow it across different `rid=` values. Permanent rejections
-enter `action_required` and stop redispatching the unchanged request. They do not stop Kimi's
-own infinite retry loop, so the terminal and health record name the required intervention.
+enter `action_required` and stop redispatching the unchanged request — for an interval, not for
+good. The first attempt after `MODEL_PROXY_PERMANENT_PROBE_SECONDS` goes through and asks the
+provider again, the interval doubles toward `MODEL_PROXY_PERMANENT_PROBE_MAX_SECONDS`, and a probe
+that answers clears the entry while one that is refused again widens the wait; setting the first
+knob to 0 restores a latch that only a changed request, credential, plan, or restart can break.
+`next_probe_seconds` on `/healthz` counts that interval down and `recovery_probe` names every look,
+which is how to tell a latch holding a retry storm against a real refusal from a session that has
+lost the endpoint. The refusal also answers with `Retry-After` for a client that reads it. Permanent
+rejections do not stop Kimi's own infinite retry loop, so the terminal and health record name the
+required intervention.
+
+`roles_normalized` means a client placed a `system` message after the conversation had already
+started, which the upstream refuses outright for the entire request, and the proxy demoted it to
+a `user` turn in place so the turn could proceed. Text and position are preserved and only the
+role label moves. Read the line as a client defect report rather than a provider one: the
+malformed array comes from whatever built that request, and every later request that rebuilds it
+from the same state would have died identically. A session wedged on one step while repeating an
+identical 400 refusal, with every other session on the endpoint healthy, is the shape this catches.
 
 The same plan is composed into the two prompt documents, so what Kimi was told is
 readable without a container shell: the staged copies are

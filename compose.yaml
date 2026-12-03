@@ -94,6 +94,11 @@ services:
       # 0 is the knob's own spelling of "no wall clock", which is the default: a client request
       # ends when it completes, when its stream stalls, or when the user cancels it in the UI.
       MODEL_PROXY_MAX_REQUEST_SECONDS: "${MODEL_PROXY_MAX_REQUEST_SECONDS:-0}"
+      # A latched refusal re-asks the provider once per interval, doubling to the ceiling, so a
+      # refusal that was wrong or has since healed cannot strand a session. 0 keeps a latch
+      # terminal, which is what only a changed request, credential, plan, or restart can clear.
+      MODEL_PROXY_PERMANENT_PROBE_SECONDS: "${MODEL_PROXY_PERMANENT_PROBE_SECONDS:-120}"
+      MODEL_PROXY_PERMANENT_PROBE_MAX_SECONDS: "${MODEL_PROXY_PERMANENT_PROBE_MAX_SECONDS:-900}"
       MODEL_PROXY_INPUT_GUARD_PERCENT: "${MODEL_PROXY_INPUT_GUARD_PERCENT:-150}"
       MODEL_PROXY_MEDIA_TOKEN_ESTIMATE: "${MODEL_PROXY_MEDIA_TOKEN_ESTIMATE:-1600}"
       MODEL_PROXY_REQUEST_USAGE: "${MODEL_PROXY_REQUEST_USAGE:-1}"

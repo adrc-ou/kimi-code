@@ -173,6 +173,17 @@ SOCK_READ_TIMEOUT = float(os.environ.get("MODEL_PROXY_SOCK_READ_TIMEOUT", "300")
 # positive number to reinstate a cap; nothing else in the file treats 0 as a valid limit.
 MAX_REQUEST_SECONDS = float(os.environ.get("MODEL_PROXY_MAX_REQUEST_SECONDS", "0"))
 
+# How long a permanent refusal holds before one attempt is let through to look again, and the
+# ceiling that interval doubles towards. A latch is raised from a single answer, and the client
+# that tripped it cannot change any of the four things the refusal is keyed to: the body it keeps
+# resending, the lane, the credential, or the plan. Without a re-examination the state therefore
+# outlives the condition, and the wrong answer is indistinguishable from the deliberate one. Zero
+# restores the terminal latch, where only a changed request, key, plan, or proxy restart clears it.
+PERMANENT_PROBE_SECONDS = float(os.environ.get("MODEL_PROXY_PERMANENT_PROBE_SECONDS", "120"))
+PERMANENT_PROBE_MAX_SECONDS = float(
+    os.environ.get("MODEL_PROXY_PERMANENT_PROBE_MAX_SECONDS", "900")
+)
+
 # Coarse per-lane input ceiling, as a percentage of the lane input cap. It exists
 # to catch configuration drift and abuse, not to meter legitimate traffic.
 INPUT_GUARD_PERCENT = int(os.environ.get("MODEL_PROXY_INPUT_GUARD_PERCENT", "150"))
@@ -347,6 +358,8 @@ DEFAULT_LIVE_EVENTS = frozenset(
         "request_failed",
         "recovery_started",
         "recovery_attempt",
+        "recovery_probe",
+        "roles_normalized",
         "recovery_complete",
         "recovery_action_required",
         "usage_reporting_unsupported",
@@ -1013,6 +1026,19 @@ def validate_policy(policy: RuntimePolicy | None = None) -> None:
             f"MODEL_PROXY_MAX_REQUEST_SECONDS must be 0 for unlimited or a positive number;"
             f" got {MAX_REQUEST_SECONDS}"
         )
+    # Zero is a legitimate setting for the probe interval, meaning the latch stays terminal, so
+    # these are bounded apart from the positive map above. A ceiling below the first interval
+    # would silently shorten every wait after the probe that earned it.
+    if PERMANENT_PROBE_SECONDS < 0:
+        raise RuntimeError(
+            f"MODEL_PROXY_PERMANENT_PROBE_SECONDS must be 0 to keep a latch terminal;"
+            f" got {PERMANENT_PROBE_SECONDS}"
+        )
+    if PERMANENT_PROBE_MAX_SECONDS < max(PERMANENT_PROBE_SECONDS, 0.0):
+        raise RuntimeError(
+            f"MODEL_PROXY_PERMANENT_PROBE_MAX_SECONDS={PERMANENT_PROBE_MAX_SECONDS} is below "
+            f"MODEL_PROXY_PERMANENT_PROBE_SECONDS={PERMANENT_PROBE_SECONDS}"
+        )
     if INPUT_GUARD_PERCENT < 100:
         raise RuntimeError("MODEL_PROXY_INPUT_GUARD_PERCENT must be at least 100")
     # No rotation history is a legitimate setting - one file, truncated at the cap - so this
@@ -1279,6 +1305,55 @@ def _wire_bytes(payload: object) -> bytes:
     return json.dumps(payload, separators=(",", ":"), allow_nan=False, ensure_ascii=False).encode()
 
 
+#: Roles that a chat template may accept only ahead of any conversation turn. A gateway rejects
+#: them anywhere else rather than guessing what the author meant by it.
+LEADING_ONLY_ROLES = frozenset({"system", "developer"})
+
+
+def normalize_leading_roles(payload: dict, lane: LanePolicy) -> list[int]:
+    """Demote any system-role message that arrives after the conversation has begun.
+
+    A client that asks the model to correct a rejected tool call has a reason to speak again
+    late in the array, and the obvious way to write that is a `system` message, which is the
+    role every provider reserves for the block before the first turn. The upstream then refuses
+    the *whole request* with a 400 that no retry can answer, because the retry rebuilds the same
+    array: one malformed message at the end costs the session every turn after it.
+
+    Only the role label changes, so the text keeps its exact position in the history and the
+    model reads the sentence in the same place it would have. `user` is the demotion target
+    because it is the one role a template accepts anywhere, and an instruction to the model
+    arriving as a user turn is not a privilege change: it carries no more authority than the
+    tool output already sitting beside it. Nothing is reordered, merged, or dropped, and a
+    request whose leading block is well formed is returned untouched.
+    """
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        return []
+    demoted: list[int] = []
+    began = False
+    for index, message in enumerate(messages):
+        if not isinstance(message, dict):
+            began = True
+            continue
+        role = message.get("role")
+        if role in LEADING_ONLY_ROLES:
+            if began:
+                message["role"] = "user"
+                demoted.append(index)
+            continue
+        began = True
+    if demoted:
+        event(
+            "roles_normalized",
+            ("lane", "demoted", "indices"),
+            lane=lane.name,
+            demoted=len(demoted),
+            indices=demoted[:8],
+            messages=len(messages),
+        )
+    return demoted
+
+
 def rewrite_model(body: bytes, request: web.Request, lane: LanePolicy) -> bytes:
     """Validate a chat request and rebind it to the model and clamp this lane was sold.
 
@@ -1314,6 +1389,7 @@ def rewrite_model(body: bytes, request: web.Request, lane: LanePolicy) -> bytes:
     if REQUEST_USAGE and USAGE_SUPPORTED and payload.get("stream") is True:
         payload.setdefault("stream_options", {"include_usage": True})
     payload["model"] = lane.model
+    normalize_leading_roles(payload, lane)
     if lane.sends_cache_salt:
         payload["cache_salt"] = CACHE_SALT
     return _wire_bytes(payload)
@@ -2648,10 +2724,21 @@ def retry_delay(response, attempt: int) -> float:
 class UpstreamProtocolError(Exception):
     """A bounded, categorical failure; never include prompt or response text here."""
 
-    def __init__(self, category: str = "invalid_response", status: int | None = None):
+    def __init__(
+        self,
+        category: str = "invalid_response",
+        status: int | None = None,
+        *,
+        from_payload: bool = False,
+    ):
         super().__init__(category)
         self.category = category
         self.status = status
+        #: Whether `status` was read out of a response body rather than off a status line. Only
+        #: a status line is the provider's HTTP verdict on this request; a number inside a
+        #: payload is in whatever namespace the gateway chose, and can arrive on a stream the
+        #: transport already accepted with 200.
+        self.from_payload = from_payload
 
 
 class UsageScanner:
@@ -2747,7 +2834,7 @@ class UsageScanner:
                 status = int(status)
             except (TypeError, ValueError):
                 status = None
-            self.error = UpstreamProtocolError("upstream_error", status)
+            self.error = UpstreamProtocolError("upstream_error", status, from_payload=True)
             return
         choices = payload.get("choices")
         if not isinstance(choices, list):
@@ -3281,17 +3368,31 @@ class RecoveryEntry:
     users: int = 0
     in_flight: int = 0
     permanent_status: int | None = None
+    #: When the latch next lets a single attempt through, how long to wait after that if it
+    #: refuses again, and how many times it has been probed. All zero while nothing is latched.
+    permanent_probe_at: float = 0.0
+    permanent_probe_delay: float = 0.0
+    permanent_probes: int = 0
     dumped: bool = False
 
 
 class RecoveryActionRequired(Exception):
-    def __init__(self, status: int, recovery_id: str):
+    def __init__(self, status: int, recovery_id: str, retry_after: float = 0.0):
         self.status = status
         self.recovery_id = recovery_id
+        self.retry_after = retry_after
 
 
 class RecoveryTracker:
-    """Bounded failure history shared across reconnects, never a response cache."""
+    """Bounded failure history shared across reconnects, never a response cache.
+
+    A refusal that will not be answered twice is deliberately remembered, because the thing it
+    saves is the scarcest one on the host: an unchanged body re-sent against a provider that
+    already refused it spends a permit, a rate booking, and a full prefill to reach the same
+    sentence. What it must not save is the refusal forever, and those two requirements are not in
+    conflict, because `failures` bounds the redispatch while :meth:`take_probe` bounds the
+    blindness.
+    """
 
     def __init__(self, *, clock=time.monotonic, capacity=1024, idle_seconds=1800):
         self.clock = clock
@@ -3338,10 +3439,44 @@ class RecoveryTracker:
             if not entry.users and now - entry.last_used >= self.idle_seconds:
                 del self.entries[key]
 
+    def take_probe(self, entry: RecoveryEntry) -> bool:
+        """Grant the one scheduled attempt through a latch, if this call is it.
+
+        Called only where a permanent refusal stands. The interval doubles toward its ceiling so
+        that re-examining a provider cannot become the redispatch storm the latch was raised to
+        stop, and only one caller can hold it, because `in_flight` has to be clear to grant it and
+        the granted probe sets it. Every branch that ends a dispatched attempt already calls
+        :meth:`end_attempt`, so a probe cannot strand the entry the way a leaked count would.
+        """
+        if PERMANENT_PROBE_SECONDS <= 0 or entry.in_flight:
+            return False
+        now = self.clock()
+        if now < entry.permanent_probe_at:
+            return False
+        entry.permanent_probes += 1
+        entry.permanent_probe_delay = min(
+            max(PERMANENT_PROBE_SECONDS, entry.permanent_probe_delay * 2),
+            max(PERMANENT_PROBE_SECONDS, PERMANENT_PROBE_MAX_SECONDS),
+        )
+        entry.permanent_probe_at = now + entry.permanent_probe_delay
+        event(
+            "recovery_probe",
+            lane=entry.lane,
+            recovery=entry.recovery_id,
+            probes=entry.permanent_probes,
+            status=entry.permanent_status,
+            next_probe_seconds=round(entry.permanent_probe_delay, 1),
+        )
+        return True
+
     async def admit(self, entry: RecoveryEntry) -> None:
         while True:
-            if entry.permanent_status is not None:
-                raise RecoveryActionRequired(entry.permanent_status, entry.recovery_id)
+            if entry.permanent_status is not None and not self.take_probe(entry):
+                raise RecoveryActionRequired(
+                    entry.permanent_status,
+                    entry.recovery_id,
+                    max(0.0, entry.permanent_probe_at - self.clock()),
+                )
             now = self.clock()
             delay = max(0.0, entry.next_attempt - now)
             if not delay and (entry.failures < 3 or not entry.in_flight):
@@ -3367,12 +3502,19 @@ class RecoveryTracker:
             first = entry.permanent_status is None
             entry.permanent_status = outcome.error_status or outcome.status or 502
             if first:
+                # The schedule starts here rather than at the refusal's expiry, so a latch raised
+                # long ago and a latch raised now are re-examined on the same clock, and a probe
+                # that fails leaves the doubling it earned rather than restarting from nothing.
+                entry.permanent_probes = 0
+                entry.permanent_probe_delay = PERMANENT_PROBE_SECONDS
+                entry.permanent_probe_at = self.clock() + PERMANENT_PROBE_SECONDS
                 event(
                     "recovery_action_required",
                     lane=entry.lane,
                     recovery=entry.recovery_id,
                     status=entry.permanent_status,
                     failure=entry.failure,
+                    next_probe_seconds=round(entry.permanent_probe_delay, 1),
                 )
         elif entry.failures >= 3:
             cooldown = min(300.0, 30.0 * 2 ** min(entry.failures - 3, 4))
@@ -3401,6 +3543,12 @@ class RecoveryTracker:
         entry.failure = None
         entry.next_attempt = 0.0
         entry.permanent_status = None
+        # A probe that answered is the observation that ends the latch, and it has to take the
+        # schedule with it: the next refusal starts from the first interval, not from wherever a
+        # long-dead entry's doubling had climbed to.
+        entry.permanent_probe_at = 0.0
+        entry.permanent_probe_delay = 0.0
+        entry.permanent_probes = 0
         entry.dumped = False
         entry.last_completed = time.time()
 
@@ -3427,6 +3575,13 @@ class RecoveryTracker:
                     "in_flight": e.in_flight,
                     "failure": e.failure,
                     "next_attempt_seconds": round(max(0.0, e.next_attempt - self.clock()), 1),
+                    # Read this when a session looks wedged: a latched entry with seconds left is
+                    # refusing on schedule and will look again, and one that never counts down is
+                    # a probe that keeps being granted to a request that keeps failing.
+                    "next_probe_seconds": round(max(0.0, e.permanent_probe_at - self.clock()), 1)
+                    if e.permanent_status
+                    else None,
+                    "probes": e.permanent_probes,
                     "last_completed_at": e.last_completed,
                 }
                 for e in self.entries.values()
@@ -3931,7 +4086,16 @@ async def stream_attempt(
             outcome.failure = exc.category
             if exc.status is not None:
                 outcome.error_status = exc.status
-                outcome.permanent = exc.status in PERMANENT_STATUSES
+                # A code that arrived inside a payload is not a verdict on the request. For a
+                # remote lane it cannot be treated as one: the transport already said 200, the
+                # number belongs to the gateway's own namespace, and a mistaken "permanent" is
+                # invisible from the client side, because the retry re-sends identical bytes and
+                # meets an identical refusal. A local engine's in-band error is evidence about
+                # the device rather than about the wire, and the partition below still latches
+                # it, so this remains exactly the device report it was written to be.
+                outcome.permanent = exc.status in PERMANENT_STATUSES and (
+                    lane.engine_id is not None or not exc.from_payload
+                )
             outcome.error_excerpt = exc.category
             if lane.engine_id is not None:
                 outcome.outcome = local_outcome(scanner)
@@ -4143,16 +4307,27 @@ async def forward_chat(
             request, lane, body, started, inbound_body, cost, reservation, entry, live
         )
     except RecoveryActionRequired as exc:
+        # The refusal is served from the tracker, so the honest answer to "when can I ask again"
+        # is the moment the next look at the provider is scheduled. Without it a client that
+        # retries on error loops against a state that cannot move, which is what made a single
+        # transient 4xx look like the endpoint had gone away.
+        probe_seconds = max(1, int(round(exc.retry_after)))
         return web.json_response(
             {
                 "error": {
                     "message": "Unchanged upstream request requires operator action; "
-                    f"see recovery {exc.recovery_id} in harness diagnostics.",
+                    f"see recovery {exc.recovery_id} in harness diagnostics"
+                    + (
+                        f"; re-examined in {probe_seconds}s."
+                        if PERMANENT_PROBE_SECONDS > 0
+                        else "."
+                    ),
                     "type": "upstream_action_required",
                     "code": exc.status,
                 }
             },
             status=exc.status,
+            headers={"Retry-After": str(probe_seconds)},
         )
     except asyncio.CancelledError:
         event(

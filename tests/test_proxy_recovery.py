@@ -181,6 +181,52 @@ class RecoveryTrackerTests(unittest.IsolatedAsyncioTestCase):
         self.tracker.release(changed)
         self.tracker.release(entry)
 
+    async def test_permanent_latch_probes_once_on_a_widening_interval(self):
+        entry = self.tracker.acquire(SUBAGENT, self.body)
+        self.record_failure(entry, status=401, permanent=True)
+        with self.assertRaises(PROXY.RecoveryActionRequired):
+            await self.tracker.admit(entry)
+        self.now = entry.permanent_probe_at
+        await self.tracker.admit(entry)
+        self.tracker.end_attempt(entry)
+        self.assertEqual(entry.permanent_probes, 1)
+        self.assertGreater(entry.permanent_probe_at, self.now)
+        with self.assertRaises(PROXY.RecoveryActionRequired):
+            await self.tracker.admit(entry)
+        self.record_failure(entry, status=401, permanent=True)
+        self.assertGreater(entry.permanent_probe_delay, PROXY.PERMANENT_PROBE_SECONDS)
+        self.now = entry.permanent_probe_at
+        await self.tracker.admit(entry)
+        self.tracker.end_attempt(entry)
+        self.assertEqual(entry.permanent_probes, 2)
+        self.tracker.release(entry)
+
+    async def test_probe_success_clears_the_latch_and_its_schedule(self):
+        entry = self.tracker.acquire(SUBAGENT, self.body)
+        self.record_failure(entry, status=401, permanent=True)
+        self.now = entry.permanent_probe_at
+        await self.tracker.admit(entry)
+        self.tracker.end_attempt(entry)
+        self.tracker.succeed(entry)
+        self.assertIsNone(entry.permanent_status)
+        self.assertEqual((entry.permanent_probe_at, entry.permanent_probe_delay), (0.0, 0.0))
+        self.tracker.release(entry)
+
+    async def test_probe_ceiling_holds_and_zero_keeps_the_latch_terminal(self):
+        entry = self.tracker.acquire(SUBAGENT, self.body)
+        self.record_failure(entry, status=413, permanent=True)
+        for _ in range(8):
+            self.now = entry.permanent_probe_at
+            await self.tracker.admit(entry)
+            self.tracker.end_attempt(entry)
+        self.assertLessEqual(entry.permanent_probe_at - self.now, PROXY.PERMANENT_PROBE_MAX_SECONDS)
+        self.tracker.release(entry)
+        with patch.object(PROXY, "PERMANENT_PROBE_SECONDS", 0.0):
+            self.now += 10**6
+            with self.assertRaises(PROXY.RecoveryActionRequired):
+                await self.tracker.admit(entry)
+        self.tracker.release(entry)
+
     def test_bound_expiry_active_entries_and_private_snapshot(self):
         first = self.tracker.acquire(SUBAGENT, self.body)
         self.record_failure(first)
@@ -199,6 +245,67 @@ class RecoveryTrackerTests(unittest.IsolatedAsyncioTestCase):
         self.tracker.release(third)
         self.now += 31
         self.assertEqual(self.tracker.snapshot()["tracked"], 0)
+
+
+class RoleNormalizationTests(unittest.TestCase):
+    """The upstream reserves `system` for the block before the first turn of the conversation."""
+
+    class _Request:
+        method = "POST"
+        content_type = "application/json"
+
+    def _rewrite(self, messages):
+        body = json.dumps({"messages": messages, "stream": True}).encode()
+        outbound = json.loads(PROXY.rewrite_model(body, self._Request(), SUBAGENT))
+        return [item["role"] for item in outbound["messages"]], outbound
+
+    def test_well_formed_leading_block_is_left_alone(self):
+        roles, _ = self._rewrite(
+            [
+                {"role": "system", "content": "a"},
+                {"role": "developer", "content": "b"},
+                {"role": "user", "content": "c"},
+                {"role": "assistant", "content": "d"},
+            ]
+        )
+        self.assertEqual(roles, ["system", "developer", "user", "assistant"])
+
+    def test_late_system_message_becomes_user_in_place(self):
+        # The shape that killed a live session: the client's corrected-tool-call note appended
+        # after the last turn, refused whole by the gateway as "System message must be at the
+        # beginning", and rebuilt identically by every retry the client had left in it.
+        roles, outbound = self._rewrite(
+            [
+                {"role": "system", "content": "prompt"},
+                {"role": "user", "content": "go"},
+                {"role": "assistant", "content": "did"},
+                {"role": "tool", "content": "output"},
+                {"role": "system", "content": 'Tool call "Edit" was not executed'},
+            ]
+        )
+        self.assertEqual(roles, ["system", "user", "assistant", "tool", "user"])
+        self.assertEqual(outbound["messages"][4]["content"], 'Tool call "Edit" was not executed')
+
+    def test_part_list_content_survives_the_demotion(self):
+        parts = [{"type": "text", "text": "correct it"}]
+        roles, outbound = self._rewrite(
+            [
+                {"role": "system", "content": "p"},
+                {"role": "user", "content": "u"},
+                {"role": "developer", "content": parts},
+            ]
+        )
+        self.assertEqual(roles, ["system", "user", "user"])
+        self.assertEqual(outbound["messages"][2]["content"], parts)
+
+    def test_only_a_repair_is_announced(self):
+        with patch.object(PROXY, "event") as emitted:
+            self._rewrite([{"role": "system", "content": "p"}, {"role": "user", "content": "u"}])
+            self.assertEqual(emitted.call_count, 0)
+            self._rewrite(
+                [{"role": "user", "content": "u"}, {"role": "system", "content": "late"}]
+            )
+        self.assertEqual([call.args[0] for call in emitted.call_args_list], ["roles_normalized"])
 
 
 class StreamingFaultTests(unittest.IsolatedAsyncioTestCase):
@@ -340,6 +447,22 @@ class StreamingFaultTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(b"[DONE]", received)
         self.assertEqual(next(iter(PROXY.recovery.entries.values())).failures, 1)
 
+    async def test_in_band_4xx_frame_retries_without_latching_the_request(self):
+        # A code carried inside a frame on a stream the transport already accepted is not the
+        # provider's HTTP verdict on this body. Reading it as one latched unchanged requests out
+        # of a single transient refusal, which is how a healthy endpoint looked like a dead one.
+        PROXY.recovery = PROXY.RecoveryTracker()
+        self.outputs = [
+            self.http(b'data: {"error":{"code":401,"message":"key rotation in progress"}}\n\n'),
+            self.http(COMPLETE),
+        ]
+        async with await self.request() as response:
+            self.assertEqual(await response.read(), COMPLETE)
+        entries = list(PROXY.recovery.entries.values())
+        self.assertEqual(len(entries), 1)
+        self.assertIsNone(entries[0].permanent_status)
+        self.assertEqual(entries[0].failures, 0)
+
     async def test_nonstreaming_json_validation_and_terminal_rejection_latch(self):
         raw = json.dumps(
             {
@@ -358,6 +481,7 @@ class StreamingFaultTests(unittest.IsolatedAsyncioTestCase):
         async with await self.request() as response:
             self.assertEqual(response.status, 401)
             self.assertIn("operator action", await response.text())
+            self.assertTrue(response.headers.get("Retry-After", "").isdigit())
         self.assertEqual(self.calls, calls)
 
     async def test_cancel_during_upstream_read_releases_permit_and_accounts_unknown_usage(self):
