@@ -163,7 +163,11 @@ When changing model, provider, concurrency, context, or proxy behavior:
   rendered into `default_model` and validated against the plan at every policy
   refresh; the selection never removes a route, and nothing may attempt to rewrite
   Kimi's live configuration to move a session between lanes;
-- keep `secondary_model.force = true`;
+- keep `[secondary_model]` a lone `default_model` naming the subagent lane: that one-entry
+  pool is what pins every Agent, AgentSwarm and tower child, and the retired `force` key
+  must not return, because Kimi has ignored it since 2.5.0 and warns on a configuration
+  that still sets it. `scripts/select_versions.py` keeps that release as its floor so no
+  older binary is ever handed this table as a suggestion;
 - verify proxy policy against the Kimi configuration the launcher staged, which is
   the only one the proxy can see;
 - never place real model credentials in the kimi-agent container, and mount a

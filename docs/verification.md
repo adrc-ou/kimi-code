@@ -439,20 +439,25 @@ static worst case — a lane that could never be admitted at full size is a poli
 not a runtime surprise. That is the intended shape, not a fault.
 
 Drift fails closed. If the mounted configuration stops describing lanes the
-proxy can admit — `secondary_model.force` flipped off, an input allowance that
-cannot fit its own window plus the output clamp, or a reservation that could
-never be admitted — `/healthz` returns 503 and chat requests get 503 with
-`Retry-After` instead of unmeasured traffic. This is the harness refusing to
+proxy can admit — a `[secondary_model]` pin naming a lane other than the
+subagent lane, the retired `force` key reappearing in that table, an input
+allowance that cannot fit its own window plus the output clamp, or a reservation
+that could never be admitted — `/healthz` returns 503 and chat requests get 503
+with `Retry-After` instead of unmeasured traffic. This is the harness refusing to
 serve, not a state an operator is expected to detect: what a user sees is an
 error on the next message. The check below is for whoever changed a definition
 and wants the refusal proven once from the host, with the stack still running:
 
 ```bash
 rendered=$(sed -n "s/^KIMI_RENDERED_CONFIG=//p" .local/runtime/*/runtime.env | tr -d "'")
-sed -i 's/^force = true/force = false/' "$rendered"
+sed -i '/^\[secondary_model\]/a force = true' "$rendered"
 docker compose exec -T kimi-agent curl -s -o /dev/null -w '%{http_code}\n' \
   http://model-proxy:8080/healthz    # must print 503
 ```
+
+The same refusal follows from repointing that table's `default_model` at another
+lane's alias, and the table is regenerated on the next launch either way, so a
+run that trips this check costs a restart and nothing else.
 
 Then stop the stack, run `./start.sh` to re-render, and confirm the code is 200
 again. Never edit the rendered file as a way to change policy: it is

@@ -926,12 +926,20 @@ def enforce_kimi_configuration(policy: RuntimePolicy, config_path: str | None = 
                 )
 
     secondary = config.get("secondary_model") or {}
-    if secondary.get("force") is not True:
-        raise PolicyDrift("Kimi secondary_model.force must be true")
     subagent = policy.lanes.get("subagent")
     if subagent is not None and secondary.get("default_model") != subagent.alias:
+        # A lone default_model is a pool of one, and that pool is what pins every child to the
+        # subagent lane, so this is the whole of the binding check Kimi leaves for the proxy.
         raise PolicyDrift(
-            f"forced secondary model {secondary.get('default_model')!r} is not {subagent.alias!r}"
+            f"pinned secondary model {secondary.get('default_model')!r} is not {subagent.alias!r}"
+        )
+    if "force" in secondary:
+        # Retired upstream, where a table that still sets it loads with a warning and the key does
+        # nothing, so this is one the launcher did not render: an old baseline, or a hand-edited
+        # snapshot. The floor that keeps the older spelling from ever being needed is
+        # KIMI_MIN_VERSION in scripts/select_versions.py.
+        raise PolicyDrift(
+            "Kimi secondary_model.force is a removed key that a lone default_model replaces"
         )
     agent = policy.lanes.get(policy.agent_lane)
     if agent is None:

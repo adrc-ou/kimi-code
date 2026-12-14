@@ -3,12 +3,14 @@
 `AGENTS.md` makes three demands of this output that nothing else checks: each lane must reach the
 proxy through its OWN route (so the proxy can tell which policy admitted a request without trusting
 a client header), the generated half must be tables because it is appended to a static baseline, and
-``secondary_model.force`` must stay true so a child cannot silently run on the parent's model.
+``[secondary_model]`` must carry a lone ``default_model`` naming the subagent lane, which is what
+pins every child and stops one running silently on the parent's model.
 """
 
 from __future__ import annotations
 
 import sys
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -51,13 +53,21 @@ class RenderTests(unittest.TestCase):
         self.assertIn("base_url = \"http://model-proxy:8080/subagent/v1\"", text)
         self.assertEqual(text.count("[providers."), 2, "one table per lane, none shared")
 
-    def test_secondary_model_is_bound_to_the_subagent_and_forced(self) -> None:
-        # force = true is a standing requirement, not a default: without it a child could be served
-        # the parent's model and no route would reveal that the subagent policy was bypassed.
+    def test_secondary_model_is_pinned_to_the_subagent_lane(self) -> None:
+        # A lone default_model is a subagent pool of one, and the pool is the pin: a child asked for
+        # any other model fails its spawn rather than being served the parent's model, which is how
+        # a bypassed subagent policy would otherwise go unnoticed by every route.
         text = model_config.render(plan())
         self.assertIn("[secondary_model]", text)
         self.assertIn('default_model = "a-sub"', text)
-        self.assertIn("force = true", text)
+
+    def test_the_retired_force_key_is_not_rendered(self) -> None:
+        # Kimi ignores this key and loads the table with a configuration warning naming it, so
+        # emitting it is a standing warning to the operator and a binding that only appears to
+        # depend on it. The proxy refuses the key as drift, and the renderer must not write it.
+        secondary = tomllib.loads(model_config.render(plan()))["secondary_model"]
+        self.assertNotIn("force", secondary)
+        self.assertEqual(sorted(secondary), ["default_effort", "default_model"])
 
     def test_a_lane_without_an_effort_emits_no_effort_key(self) -> None:
         text = model_config.render(plan())

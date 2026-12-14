@@ -658,17 +658,28 @@ class ConfigurationDriftTests(unittest.TestCase):
             loaded_policy(mutated(), mutate)
         return str(caught.exception)
 
-    def test_secondary_model_must_stay_forced(self):
-        def mutate(document):
-            document["secondary_model"]["force"] = False
-
-        self.assertIn("force must be true", self.drift(mutate))
-
-    def test_forced_secondary_model_must_be_the_subagent_lane_model(self):
+    def test_the_secondary_binding_must_name_the_subagent_lane_model(self):
         def mutate(document):
             document["secondary_model"]["default_model"] = PRIMARY.alias
 
         self.assertIn(SUBAGENT.alias, self.drift(mutate))
+
+    def test_a_lost_secondary_table_is_drift(self):
+        # Kimi would then let every child inherit the caller's model, which is the one shape of
+        # drift the fan-out makes most expensive.
+        def mutate(document):
+            del document["secondary_model"]
+
+        self.assertIn(SUBAGENT.alias, self.drift(mutate))
+
+    def test_the_retired_force_key_is_drift(self):
+        # Ignored upstream, and the rendered snapshot is written by this launcher alone, so a table
+        # carrying it is an old baseline or a hand-edited file. Either way Kimi answers it with a
+        # configuration warning the operator would read at every launch.
+        def mutate(document):
+            document["secondary_model"]["force"] = True
+
+        self.assertIn("removed key", self.drift(mutate))
 
     def test_the_default_model_must_be_the_designated_agent_lane_model(self):
         def mutate(document):
@@ -1432,7 +1443,7 @@ class PolicyReloadTests(unittest.TestCase):
         self.assertEqual(PROXY.current_policy().lanes["subagent"].alias, SUBAGENT.alias)
 
         def break_it(document):
-            document["secondary_model"]["force"] = False
+            document["secondary_model"]["force"] = True
             return document
 
         self.touch(self.config_path, CONFIG_MERGE.emit(break_it(tomllib.loads(
@@ -1442,7 +1453,7 @@ class PolicyReloadTests(unittest.TestCase):
             PROXY.current_policy()
 
         def fix_it(document):
-            document["secondary_model"]["force"] = True
+            document["secondary_model"].pop("force", None)
             return document
 
         self.touch(self.config_path, CONFIG_MERGE.emit(fix_it(tomllib.loads(
@@ -1524,7 +1535,7 @@ class ChatRouteTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unverifiable_policy_stops_traffic(self):
         def break_it(document):
-            document["secondary_model"]["force"] = False
+            document["secondary_model"]["default_model"] = PRIMARY.alias
 
         self.mount(mutate_config=break_it)
         body = json.dumps({"messages": [{"content": "hi"}]}).encode()
@@ -1945,12 +1956,12 @@ class HealthTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_drift_is_reported_as_an_error(self):
         def break_it(document):
-            document["secondary_model"]["force"] = False
+            del document["secondary_model"]
 
         status, body = await self.report(mutate_config=break_it)
         self.assertEqual(status, 503)
         self.assertEqual(body["status"], "policy-drift")
-        self.assertIn("force must be true", body["policy_error"])
+        self.assertIn(SUBAGENT.alias, body["policy_error"])
 
     async def test_models_endpoint_lists_only_the_lane_model(self):
         with live(mutated()):

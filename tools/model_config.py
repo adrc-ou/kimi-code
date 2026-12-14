@@ -112,12 +112,16 @@ def render(plan: dict[str, Any], placeholder: str = "__MODEL_PROXY_TOKEN__") -> 
         if name in lanes:
             lines += model_table(lanes[name])
 
-    # The binding is what keeps a large primary context from being inherited by every child,
-    # which would multiply one request's cost by the fan-out and break the resolved budget.
+    # A lone default_model is a subagent pool of one, and that pool is the binding: every Agent,
+    # AgentSwarm and tower child runs the subagent lane, and a per-spawn model outside the pool
+    # fails the spawn rather than inheriting the caller. The binding is what keeps a large primary
+    # context from being inherited by every child, which would multiply one request's cost by the
+    # fan-out and break the resolved budget. Kimi's older `force` key has no place here: the
+    # upstream release notes make it a no-op from 2.5.0, and a configuration that still sets it
+    # loads with a warning naming the key.
     lines += [
         "[secondary_model]",
         f"default_model = {_quote(subagent['alias'])}",
-        "force = true",
     ]
     if subagent["default_effort"]:
         lines.append(f"default_effort = {_quote(subagent['default_effort'])}")

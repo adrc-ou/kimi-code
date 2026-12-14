@@ -137,7 +137,7 @@ class RenderRuntimeTests(LaunchSteps, unittest.TestCase):
             self.assertEqual(plan["agent_lane"], "long")
             self.assertEqual(plan["selection"]["primary"], self.any_primary_model())
             self.assertEqual(config["default_model"], plan["lanes"]["long"]["alias"])
-            # The window is the main agent's own; the forced subagent lane is untouched by it.
+            # The window is the main agent's own; the pinned subagent lane is untouched by it.
             self.assertEqual(
                 config["secondary_model"]["default_model"], plan["lanes"]["subagent"]["alias"]
             )
@@ -172,8 +172,8 @@ class RenderRuntimeTests(LaunchSteps, unittest.TestCase):
             config = tomllib.loads((state / "kimi-config.toml").read_text())
             plan = __import__("json").loads((state / "model-policy.json").read_text())
             secondary = config["secondary_model"]
-            self.assertTrue(secondary["force"])
             self.assertEqual(secondary["default_model"], plan["lanes"]["subagent"]["alias"])
+            self.assertNotIn("force", secondary)
             for lane, entry in plan["lanes"].items():
                 table = config["models"][entry["alias"]]
                 self.assertEqual(table["max_context_size"], entry["context_tokens"])

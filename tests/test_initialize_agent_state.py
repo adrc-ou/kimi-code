@@ -26,7 +26,7 @@ default_permission_mode = "manual"
 enabled = true
 
 [secondary_model]
-force = true
+default_model = "qwen3-subagent"
 """
 
 

@@ -34,7 +34,6 @@ display_name = "NRP Qwen3 - Medium (concurrent)"
 
 [secondary_model]
 default_model = "qwen3-subagent"
-force = true
 
 [thinking]
 enabled = true
@@ -109,12 +108,15 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(list(result["models"]), ["qwen3-primary"])
         self.assertNotIn("hooks", result)
 
-    def test_subagent_binding_cannot_be_unforced(self):
+    def test_subagent_binding_cannot_be_unpinned(self):
+        # The whole table comes from the freshly rendered baseline, so a session that rewrote it -
+        # onto the parent's model, or back to the retired force key an older launch used to write -
+        # owns none of it. This is also why no migration is needed for a stored config that still
+        # carries that key: the merge drops it.
         current = tomllib.loads(BASELINE)
-        current["secondary_model"] = {"default_model": "qwen3-primary", "force": False}
+        current["secondary_model"] = {"default_model": "qwen3-primary", "force": True}
         result = tomllib.loads(kcm.merge_text(BASELINE, self.policy, kcm.emit(current)))
-        self.assertTrue(result["secondary_model"]["force"])
-        self.assertEqual(result["secondary_model"]["default_model"], "qwen3-subagent")
+        self.assertEqual(result["secondary_model"], {"default_model": "qwen3-subagent"})
 
     def test_rotated_proxy_token_from_the_baseline_wins(self):
         current = tomllib.loads(BASELINE)

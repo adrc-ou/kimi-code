@@ -538,7 +538,8 @@ routes unavailable; comprehensive OOM recovery and automatic restarts are deferr
 
 Local `primary` and `subagent` retain separate routes, aliases and reasoning
 defaults while binding to their engine's fixed window. `agent_lane` remains a
-launch-time designation, and `secondary_model.force = true` remains mandatory.
+launch-time designation, and the `[secondary_model]` pin to the subagent lane
+remains mandatory.
 Each engine contributes an ordinary count counter named
 `count:engine:<qualified model id>`, with `scope = "engine"` and
 `source = "engine_capacity"`. That identity is separate from provider fair-use
@@ -1049,27 +1050,39 @@ its own provider with a `provider =` key beside
 `model =`, so the row names the lane while the table says who serves it.
 
 **The subagent row cannot be hidden, and is labelled instead.** Kimi Code's
-model list is every configured alias: in the shipped bundle,
+model list is every configured alias, and the documented model fields carry no
+`hidden` flag to honour: what was read from a shipped bundle is that
 `pickerModelsForHost()` (byte `142070433`) filters exactly one entry out —
 `SECONDARY_DERIVED_MODEL_ALIAS`, the `__secondary__` value Kimi synthesises
-itself from the `[secondary_model]` recipe — and offers the rest, with no
-`hidden` flag on a model table to honour. The `qwen3-subagent` alias has to
-exist for `secondary_model.force = true` to bind children to it, so hiding it
-from `/model` would mean deleting the lane that makes the binding work.
-Renaming the alias to `__secondary__` is worse, not better: Kimi strips that
-name from the models view, so the forced binding could fall back to the main
-model and every child would silently inherit the main window. The mitigations
-are therefore that `secondary_model.force = true` keeps children on the
-subagent lane whatever the picker offers, `default_model` is not one of the
-user-owned keys the initializer lets an in-session write keep, the label says
+itself from the `[secondary_model]` recipe — and offers the rest. The
+`qwen3-subagent` alias has to exist for the pin to name it, so hiding it from
+`/model` would mean deleting the lane the pin points at. Renaming the alias to
+`__secondary__` is worse, not better: Kimi strips that name from the models
+view, so the pin would reference an alias the view no longer holds. The
+mitigations are therefore that a lone `default_model` is a subagent pool of one
+and keeps children on the subagent lane whatever the picker offers, `default_model` is not
+one of the user-owned keys the initializer lets an in-session write keep, the label says
 "(automatic)", and the proxy re-reads the configuration the launcher staged at
 every policy refresh and fails closed if a lane drifts from the plan.
 
-Two names are therefore unavailable as aliases, both discovered in the same
-bundle: `__secondary__`, which Kimi filters as above, and `primary`, which
-`/secondary-model` refuses because it reserves that word for "bind the caller's
-own model". A model slug that produced either would break the picker rather
-than the resolver, so this harness keeps lane names in ids and personality in
+**The pin is the whole of `[secondary_model]`, and `force` is gone from it.** A
+pool of one is what binds: an explicit `model` on `Agent`, `AgentSwarm` or
+`tower.spawn` is accepted only for a pool alias, so anything outside the pool
+fails the spawn instead of quietly spending the parent's window, and Kimi has
+ignored the older `force` key since 2.5.0, warning on any configuration that
+still sets it. `scripts/select_versions.py` names that release as its floor and
+refuses a pin below it, because on an older binary this table is read as a
+suggestion while the plan is still priced as a binding — the one drift the
+proxy cannot see. Adding a `[secondary_model.models]` pool with a second entry
+is a different product decision, not a formatting one: it hands the main agent a
+per-spawn choice, and the resolved plan reserves exactly one subagent lane.
+
+Two names remain awkward as aliases, both discovered in the same bundle:
+`__secondary__`, which Kimi filters as above, and `primary`, which
+`/secondary-model` once refused because it reserved that word for "bind the
+caller's own model". The release notes for 2.6.0 allow `primary` as an ordinary
+pool alias, so only the first is reserved any longer, and neither is a name this
+harness would produce: lane names stay in ids and personality stays in
 `display_name`.
 
 What that last check compares against is worth stating precisely, because it

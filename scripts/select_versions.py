@@ -57,6 +57,14 @@ KIMI_TAG_HEAD_RE = re.compile(r"^@moonshot-ai/kimi-code@(\d+\.\d+\.\d+)")
 # The whole of what this selector contributes to the session file, and therefore the whole of what
 # has to be present for a previous pass to count as having answered the question.
 KIMI_KEYS = ("KIMI_CODE_VERSION", "KIMI_CODE_ASSET_URL", "KIMI_CODE_ASSET_SHA256")
+# The oldest Kimi Code release this harness can render a configuration for. From 2.5.0 a lone
+# ``[secondary_model] default_model`` is a pool of one and pins every Agent, AgentSwarm and tower
+# child to it, which is the binding the resolved subagent reservation is priced against; the
+# ``force`` key that pinned it before then is ignored from the same release. An older binary
+# therefore reads the table this harness writes as a suggestion, a child inherits the main lane's
+# window, and neither the rendered configuration nor the plan shows it. Such a release is not
+# offered, and a pin naming one is refused where it is read rather than after the image is built.
+KIMI_MIN_VERSION = "2.5.0"
 
 
 def release_ssl_context() -> ssl.SSLContext:
@@ -116,6 +124,37 @@ def semver_key(version: str) -> tuple[int, int, int]:
         raise ValueError(f"Not a stable semantic version: {version}")
     major, minor, patch = match.groups()
     return int(major), int(minor), int(patch)
+
+
+def below_minimum(version: str) -> bool:
+    """Whether a release predates what this harness's rendered configuration needs from Kimi.
+
+    Malformed is not the same as old: :func:`choose` reports a pin it cannot read in its own words,
+    and answering here would bury that diagnostic under this one.
+    """
+    try:
+        return semver_key(version) < semver_key(KIMI_MIN_VERSION)
+    except ValueError:
+        return False
+
+
+def refuse_too_old(version: str) -> None:
+    """Stop a launch that named a release this harness cannot configure."""
+    raise SystemExit(
+        f"Kimi Code {version} is older than {KIMI_MIN_VERSION}, from which a lone "
+        "[secondary_model] default_model is what pins every subagent. Unset KIMI_CODE_VERSION "
+        f"to take a newer release, or name one at or above {KIMI_MIN_VERSION}."
+    )
+
+
+def supported_releases(catalog: list[dict[str, str]]) -> list[dict[str, str]]:
+    """The releases this harness can configure, in the order the catalogue assembled them.
+
+    Filtering happens here rather than inside :func:`visible_choices`, which owns only how wide a
+    window of recency a menu shows. Dropping a row before that window is cut is what keeps an
+    unsupported release unchoosable while leaving the walk above free to read as deep as it needs.
+    """
+    return [item for item in catalog if not below_minimum(item["version"])]
 
 
 def is_stable_version(value: str) -> bool:
@@ -395,6 +434,8 @@ def choose(
             semver_key(override)
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc
+        if below_minimum(override):
+            refuse_too_old(override)
         if override not in by_version:
             raise SystemExit(
                 f"Requested {product} version {override} is not available for {platform_label}"
@@ -491,6 +532,10 @@ def main() -> None:
 
     launch = running_flow()
     override = os.environ.get("KIMI_CODE_VERSION", "").strip()
+    # Refused before the replay test above and before any page is read: a pin this harness cannot
+    # configure is worth nothing to a walk that would spend the rate limit searching for it.
+    if below_minimum(override):
+        refuse_too_old(override)
     if launch and not launch.should_render(flow.KIMI_VERSION):
         # A replay: this pass renders no screen because a previous one already asked and the answer
         # is in the file this step owns.
@@ -500,6 +545,10 @@ def main() -> None:
             # that wrote it, and the operator confirmed the version it belongs to. Asking the API
             # again to re-derive a settled answer would also risk offering a release published in
             # the meantime, and re-writing the file would overwrite the answer with a default.
+            # That trust has one limit: a pin carried forward from before this harness knew better
+            # is still a pin it cannot render a configuration for.
+            if below_minimum(carried["KIMI_CODE_VERSION"]):
+                refuse_too_old(carried["KIMI_CODE_VERSION"])
             return
         # A half-written file is not an answer. Forgetting the step makes this pass ask again,
         # which is the only way to end up with a complete one.
@@ -514,6 +563,10 @@ def main() -> None:
         wanted.append(override)
     kimi, latest_kimi = kimi_catalog(args.kimi_asset, wanted=wanted)
     kimi = add_installed_entry(kimi, args.installed_kimi, recorded)
+    # The menu offers nothing this harness cannot configure, so the installed-row rule in
+    # :func:`visible_choices` stops reaching a release that would launch into an un-pinned
+    # subagent lane; the newest eligible release becomes the default in its place.
+    kimi = supported_releases(kimi)
 
     # Whether this step would put a screen on the terminal, which is the question the flow needs
     # answered before it can number the steps: a version named in the environment or a launch that

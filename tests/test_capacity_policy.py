@@ -271,7 +271,11 @@ class CapacityResolutionTests(CapacityFixture):
             self.assertEqual(lane["output_mode"], "remaining_context")
         rendered = tomllib.loads(model_config.render(plan))
         self.assertEqual(rendered["models"]["localfixture-primary"]["max_context_size"], 16384)
-        self.assertTrue(rendered["secondary_model"]["force"])
+        self.assertTrue(rendered["secondary_model"])
+        self.assertEqual(
+            rendered["secondary_model"]["default_model"], plan["lanes"]["subagent"]["alias"]
+        )
+        self.assertNotIn("force", rendered["secondary_model"])
 
     def test_local_capacity_is_required_before_publishing_kimi_envelopes(self):
         with self.assertRaisesRegex(policy.ResolutionError, "native engine configuration"):

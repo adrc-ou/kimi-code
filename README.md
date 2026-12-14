@@ -957,7 +957,7 @@ resolved plan, so `default_model`, every `[models.*]` window, every
 background-task, and experimental UI controls. Every other key is policy: a UI or
 `/config` edit that changes one is silently re-pinned at the next launch, because
 the proxy's provider lane cannot be negotiated from inside the sandbox. That
-includes the default model, the forced subagent model, permission mode, plan mode,
+includes the default model, the pinned subagent model, permission mode, plan mode,
 skill and agent directories, provider definitions, model context sizes, and the
 `[subagent]`/`[swarm]` `timeout_ms = 0` that keeps subagent runs uncapped by wall
 clock. Widen `runtime/config-policy.json` deliberately if you want the UI to own

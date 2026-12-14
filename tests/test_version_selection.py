@@ -179,6 +179,50 @@ class VersionSelectionTests(unittest.TestCase):
         )
 
 
+class MinimumKimiVersionTests(unittest.TestCase):
+    """The floor is a fact about the configuration this harness renders, not about recency.
+
+    A lone ``[secondary_model] default_model`` pins every subagent only from Kimi 2.5.0, and the
+    ``force`` key that pinned it before then is ignored from the same release, so an older binary
+    reads the rendered table as a suggestion. Nothing downstream can see that: the proxy checks the
+    configuration and the plan, and both say exactly what they have always said.
+    """
+
+    def test_the_floor_itself_and_both_sides_of_it(self):
+        self.assertTrue(MODULE.below_minimum("2.4.9"))
+        self.assertFalse(MODULE.below_minimum(MODULE.KIMI_MIN_VERSION))
+        # Numeric on every component, or 2.10.0 would sort below 2.5.0 and be refused.
+        self.assertFalse(MODULE.below_minimum("2.10.0"))
+
+    def test_a_pin_that_is_not_a_version_is_not_called_old(self):
+        # `choose` already refuses an unreadable pin in its own words; this must not preempt them.
+        self.assertFalse(MODULE.below_minimum("canary"))
+
+    def test_the_menu_offers_nothing_below_the_floor(self):
+        catalog = [{"version": f"3.{minor}.0"} for minor in range(20, 0, -1)]
+        catalog.append({"version": "1.1.0"})
+        # The order main() uses: drop what cannot be configured, then cut the window of recency.
+        # Filtering after the cut would let an unsupported installed row re-enter through the
+        # append that keeps the launcher's current release reachable.
+        choices = MODULE.visible_choices(MODULE.supported_releases(catalog), "1.1.0")
+        self.assertNotIn("1.1.0", [item["version"] for item in choices])
+        self.assertEqual(choices[0]["version"], "3.20.0")
+
+    def test_an_explicit_pin_below_the_floor_is_refused_with_the_floor_named(self):
+        catalog = [{"version": "3.1.0"}, {"version": "2.4.0"}]
+        with self.assertRaisesRegex(SystemExit, rf"older than {MODULE.KIMI_MIN_VERSION}"):
+            MODULE.choose(
+                "Kimi Code", "linux-x64", catalog, "3.1.0", "", "2.4.0", non_interactive=True
+            )
+
+    def test_a_supported_pin_is_taken_without_a_menu(self):
+        catalog = [{"version": "3.1.0"}, {"version": "2.4.0"}]
+        chosen = MODULE.choose(
+            "Kimi Code", "linux-x64", catalog, "3.1.0", "", "3.1.0", non_interactive=True
+        )
+        self.assertEqual(chosen["version"], "3.1.0")
+
+
 class ReleaseWalkTests(unittest.TestCase):
     """Reading history in pages, so a small response limit cannot hide an old release.
 
