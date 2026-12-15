@@ -31,7 +31,10 @@ For startup status checks, functional tool tests, and step-by-step optional
 account setup, see [the verification guide](docs/verification.md). `./start.sh`
 runs a quick service/MCP check at readiness and then the full functional pass in
 the background once the stack settles, recording both in
-`.local/runtime/<instance>/service-check.json`. `./prompts.sh` inspects and edits the session context
+`.local/runtime/<instance>/service-check.json`. The launcher repairs what it owns
+before warning about it, and `service-check-exceptions.json` carries reviewed,
+expiring suppressions for a gap you already know about; see
+[What the launcher repairs before it speaks](docs/verification.md). `./prompts.sh` inspects and edits the session context
 described below without starting a session, and reports a prompt file you changed
 without restarting.
 
@@ -958,7 +961,8 @@ background-task, and experimental UI controls. Every other key is policy: a UI o
 `/config` edit that changes one is silently re-pinned at the next launch, because
 the proxy's provider lane cannot be negotiated from inside the sandbox. That
 includes the default model, the pinned subagent model, permission mode, plan mode,
-skill and agent directories, provider definitions, model context sizes, and the
+skill and agent directories, provider definitions, model context sizes, the
+`[[hooks]]` rule that briefs a session about a degraded service check, and the
 `[subagent]`/`[swarm]` `timeout_ms = 0` that keeps subagent runs uncapped by wall
 clock. Widen `runtime/config-policy.json` deliberately if you want the UI to own
 another key — but note that making `default_model` user-owned again would let an

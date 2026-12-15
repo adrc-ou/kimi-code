@@ -838,7 +838,8 @@ class ResolvedEnvelopeTests(unittest.TestCase):
         self.assertEqual(config["subagent"]["timeout_ms"], 0)
         self.assertEqual(config["swarm"]["timeout_ms"], 0)
         policy_document = json.loads((ROOT / "runtime" / "config-policy.json").read_text())
-        for table in ("subagent", "swarm", "secondary_model", "default_model", "models"):
+        for table in ("subagent", "swarm", "secondary_model", "default_model",
+                      "models", "hooks"):
             self.assertNotIn(table, policy_document["user_owned"])
         for key in ("KIMI_SUBAGENT_TIMEOUT_MS", "KIMI_CODE_SWARM_TIMEOUT_MS"):
             self.assertIsNone(re.search(rf'^\s*{key}\s*:', COMPOSE_SOURCE, re.MULTILINE))

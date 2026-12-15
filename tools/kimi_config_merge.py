@@ -109,33 +109,73 @@ def _format_value(value: object) -> str:
         return value.isoformat()
     if isinstance(value, list):
         if any(isinstance(item, Mapping) for item in value):
-            raise ConfigMergeError("arrays of tables are not supported by this emitter")
+            # Reached only by a list that mixes tables with anything else: a pure one is written as
+            # repeated [[name]] headers by _emit_array_of_tables, and no TOML spelling exists for
+            # the mixed case, so refusing beats inventing one.
+            raise ConfigMergeError("an array cannot mix tables with other values")
         return "[" + ", ".join(_format_value(item) for item in value) + "]"
     raise ConfigMergeError(f"unsupported TOML value type: {type(value).__name__}")
 
 
-def _split(table: Mapping[str, Any]) -> tuple[list[str], list[str]]:
+def _split(table: Mapping[str, Any]) -> tuple[list[str], list[str], list[str]]:
     scalars: list[str] = []
     children: list[str] = []
+    arrays: list[str] = []
     for key, value in table.items():
         if isinstance(value, Mapping):
             children.append(key)
+        elif _is_array_of_tables(value):
+            arrays.append(key)
         else:
             scalars.append(key)
-    return scalars, children
+    return scalars, children, arrays
+
+
+def _is_array_of_tables(value: object) -> bool:
+    """Whether a value is TOML's array-of-tables form rather than an array of scalars.
+
+    A non-empty list of only tables is the one shape that has to be written as repeated ``[[name]]``
+    headers: TOML has no inline equivalent, and a mixed list stays with the scalar writer, which
+    refuses it instead of flattening something the reader would not get back.
+    """
+    return (
+        isinstance(value, list)
+        and bool(value)
+        and all(isinstance(item, Mapping) for item in value)
+    )
+
+
+def _emit_array_of_tables(path: tuple[str, ...], items: list[Any], out: list[str]) -> None:
+    header = "[[" + ".".join(_format_key(part) for part in path) + "]]"
+    for item in items:
+        if not isinstance(item, Mapping):
+            raise ConfigMergeError("an array of tables cannot mix a table with another value")
+        out.append(header)
+        # Keys of the element itself first: TOML attaches a later ``[hooks.env]`` to the element
+        # currently open, so an element's own scalars have to precede any sub-table of it.
+        scalars, children, arrays = _split(item)
+        for key in scalars:
+            out.append(f"{_format_key(key)} = {_format_value(item[key])}")
+        for key in children:
+            _emit_table((*path, key), item[key], out)
+        for key in arrays:
+            _emit_array_of_tables((*path, key), item[key], out)
+        out.append("")
 
 
 def _emit_table(path: tuple[str, ...], table: Mapping[str, Any], out: list[str]) -> None:
-    scalars, children = _split(table)
+    scalars, children, arrays = _split(table)
     # A table that only groups children needs no header of its own.
-    if path and (scalars or not children):
+    if path and (scalars or not (children or arrays)):
         out.append(f"[{'.'.join(_format_key(part) for part in path)}]")
     for key in scalars:
         out.append(f"{_format_key(key)} = {_format_value(table[key])}")
-    if scalars or not children:
+    if scalars or not (children or arrays):
         out.append("")
     for key in children:
         _emit_table((*path, key), table[key], out)
+    for key in arrays:
+        _emit_array_of_tables((*path, key), table[key], out)
 
 
 def emit(document: Mapping[str, Any]) -> str:

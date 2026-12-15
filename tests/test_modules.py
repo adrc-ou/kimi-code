@@ -172,6 +172,36 @@ class ModuleTests(unittest.TestCase):
         self.assertEqual(guidance.read_text(), "# User guidance\nKeep this.\n")
         self.assertEqual(data.read_text(), "keep")
 
+    def test_the_service_check_exceptions_reach_the_container(self):
+        # The session notice applies the same reviewed suppressions the launcher reads, and it runs
+        # inside the agent container, which is given no bind of the harness root. The assets tree is
+        # the only route, and an absent file still stages the empty schema so the container always
+        # has one document to open.
+        assemble(self.root, self.runtime, discover(self.root), self.workspace)
+        staged = json.loads(
+            (self.runtime / "assets" / "service-check-exceptions.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(staged, {"schema_version": 1, "exceptions": []})
+        (self.root / "service-check-exceptions.json").write_text(
+            json.dumps({"schema_version": 1, "exceptions": [
+                {"service": "context7", "owner": "adrc-ou", "reason": "upstream degraded",
+                 "expires": "2099-01-01"}]}), encoding="utf-8")
+        assemble(self.root, self.runtime, discover(self.root), self.workspace)
+        self.assertEqual(json.loads(
+            (self.runtime / "assets" / "service-check-exceptions.json").read_text(
+                encoding="utf-8"))["exceptions"][0]["service"], "context7")
+
+    def test_a_malformed_exceptions_document_refuses_the_assembly(self):
+        # A suppression document that cannot be read must stop the launch rather than stage nothing:
+        # silently dropping it would quiet the launcher and un-quiet the session over the same gap.
+        for text, message in (('{"schema_version": 99}', "schema_version 1"),
+                              ('{"schema_version": 1}', "exceptions list"),
+                              ('not json', "readable JSON")):
+            with self.subTest(text=text):
+                (self.root / "service-check-exceptions.json").write_text(text, encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, message):
+                    assemble(self.root, self.runtime, discover(self.root), self.workspace)
+
     def test_each_module_owns_a_heading_naming_it(self):
         for name, text in (("alpha", "Alpha way.\n"), ("beta", "Beta way.\n")):
             (self.module(name) / "AGENTS.md").write_text(text)

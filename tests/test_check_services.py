@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -357,6 +358,100 @@ class ServiceCheckTests(unittest.TestCase):
             findings = json.loads(report.read_text())["checks"]
             self.assertEqual({item["compatibility"]["verdict"] for item in findings},
                              {"skipped", "manual"})
+
+
+class RepairClassificationTests(unittest.TestCase):
+    """What the launcher can do about a result, and the sentence it says when it cannot.
+
+    The coloured warning is reserved for what self-repair could not touch, so each of these is a
+    promise about that message: a class with no action must carry a reason, a class with one must
+    name services the compose files really define, and no result may arrive unclassified -- an
+    unclassified one is a silent launch.
+    """
+
+    def test_a_container_the_launcher_owns_is_a_restart_naming_its_services(self):
+        for name, targets in (("model-proxy", ["model-proxy"]),
+                              ("search", ["searxng", "search-adapter"])):
+            with self.subTest(name=name):
+                advice = checks.repair_advice("service", name, "FAIL")
+                self.assertEqual(advice["repair"], "restart")
+                self.assertEqual(advice["targets"], targets)
+                self.assertEqual(advice["why"], "", "a repair has an action, so it needs no excuse")
+
+    def test_the_agent_container_is_never_a_restart(self):
+        # Restarting kimi-agent ends the session and the very check that is reporting, so the only
+        # honest classification is one with a reason attached.
+        advice = checks.repair_advice("service", "kimi-web", "FAIL")
+        self.assertEqual(advice["repair"], "none")
+        self.assertIn("teardown", advice["why"])
+        self.assertEqual(advice["targets"], [])
+
+    def test_a_server_kimi_starts_inside_the_container_can_only_be_rechecked(self):
+        advice = checks.repair_advice("mcp", "serena", "FAIL", {"command": "serena"})
+        self.assertEqual(advice["repair"], "reprobe")
+        self.assertIn("agent container", advice["why"])
+
+    def test_a_server_hosted_elsewhere_is_out_of_reach(self):
+        advice = checks.repair_advice("mcp", "context7", "FAIL",
+                                      {"url": "https://mcp.context7.com/mcp"})
+        self.assertEqual(advice["repair"], "remote")
+        self.assertIn("off this host", advice["why"])
+
+    def test_a_setup_verdict_outranks_where_the_server_runs(self):
+        # A remote server with an unset variable has a human answer, and saying "upstream outage"
+        # would send the operator looking at somebody else's status page.
+        advice = checks.repair_advice("mcp", "github", "SETUP",
+                                      {"url": "https://api.githubcopilot.com/mcp/",
+                                       "bearerTokenEnvVar": "GITHUB_PAT"})
+        self.assertEqual(advice["repair"], "operator")
+
+    def test_a_good_or_untaken_result_claims_nothing(self):
+        self.assertEqual(checks.repair_advice("service", "search", "PASS"),
+                         {"repair": "ok", "why": "", "targets": []})
+        skipped = checks.repair_advice("mcp", "images", "SKIP")
+        self.assertEqual(skipped["repair"], "skipped")
+        self.assertTrue(skipped["why"].strip())
+
+    def test_every_class_that_cannot_be_repaired_explains_why(self):
+        self.assertEqual(set(checks.UNREPAIRABLE), {"operator", "reprobe", "remote", "none"})
+        for name, why in checks.UNREPAIRABLE.items():
+            self.assertGreater(len(why.split()), 5, name)
+
+    def test_every_restart_target_is_a_service_the_compose_files_define(self):
+        # A name compose does not know makes `compose restart` fail, which the launcher then reports
+        # as "could not be restarted" -- a confusing answer to a mistake of ours.
+        text = ""
+        for document in ("compose.yaml", "compose.search.yaml"):
+            text += (Path(__file__).resolve().parents[1] / document).read_text(encoding="utf-8")
+        services = set(re.findall(r"^  ([a-z][a-z0-9_-]*):$", text, re.MULTILINE))
+        for name, targets in checks.RESTART_TARGETS.items():
+            for target in targets:
+                self.assertIn(target, services, f"{name} would restart an unknown service")
+
+    def test_kimi_web_has_no_restart_entry_by_name(self):
+        # The assertion above only covers names that are in the map; this covers the one name whose
+        # absence is load-bearing, because it is the container the check itself runs inside.
+        self.assertNotIn("kimi-web", checks.RESTART_TARGETS)
+
+    def test_the_parent_stamps_the_classification_on_every_result(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "mcp.json"
+            config.write_text(json.dumps({"mcpServers": {"serena": {"command": "serena"}}}),
+                              encoding="utf-8")
+            report = Path(directory) / "service-check.json"
+            with patch.object(sys, "argv", ["check", "--config", str(config),
+                                            "--report", str(report)]), \
+                    patch.object(checks, "run_probe", return_value={
+                        "status": "FAIL", "detail": "smoke tool returned an error",
+                        "compatibility": {"verdict": "matched"}}), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                checks.main()
+            document = json.loads(report.read_text(encoding="utf-8"))
+        by_name = {item["name"]: item for item in document["checks"]}
+        self.assertEqual(by_name["serena"]["repair"], "reprobe")
+        self.assertIn("agent container", by_name["serena"]["why"])
+        self.assertEqual(by_name["model-proxy"]["repair"], "restart")
+        self.assertEqual(by_name["model-proxy"]["targets"], ["model-proxy"])
 
 
 if __name__ == "__main__":

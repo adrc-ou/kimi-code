@@ -894,6 +894,162 @@ echo "Docker Compose version v5.1.0"
         self.assertIn("Cannot determine", result.stderr)
 
 
+class ServiceSelfRepairTests(unittest.TestCase):
+    """The launcher's repair cycle, and the warning it reserves for what repair could not do.
+
+    ``harness_service_query`` runs this repository's own ``tools/check_report.py`` against a real
+    report document, so only the Docker calls are stubbed: what is under test is which service the
+    launcher restarts, how many times, and what it then says about the ones it left alone.
+    """
+
+    command = LauncherTests.command
+    require_executable_fixtures = LauncherTests.require_executable_fixtures
+
+    CHECKS = [
+        {"kind": "service", "name": "model-proxy", "status": "PASS", "detail": "ok",
+         "repair": "ok"},
+        {"kind": "service", "name": "search", "status": "FAIL", "detail": "connection refused",
+         "repair": "restart", "targets": ["searxng", "search-adapter"]},
+        {"kind": "mcp", "name": "context7", "status": "FAIL", "detail": "HTTP 500",
+         "repair": "remote",
+         "why": "served off this host, so a failure here is an upstream outage or a credential"},
+        {"kind": "mcp", "name": "github", "status": "SETUP", "detail": "bearer unset",
+         "repair": "operator", "why": "needs a value only you can give it"},
+    ]
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.base = Path(self.temporary.name).resolve()
+        self.bin = self.base / "bin"
+        self.bin.mkdir()
+        (self.bin / "python3").symlink_to(sys.executable)
+        self.env = {
+            "PATH": f"{self.bin}:{os.defpath}",
+            "HOME": str(self.base),
+            "HARNESS_ROOT": str(ROOT),
+            "RUNTIME": str(self.base),
+            "REPORT": str(self.base / "service-check.json"),
+        }
+        self.require_executable_fixtures()
+        self.command("docker", '[[ "$1" == inspect ]] && printf "healthy\\n"\nexit 0\n')
+
+    def report(self, checks=None, state="complete", exit_code=1):
+        document = {
+            "state": state,
+            "exit_code": exit_code if state == "complete" else None,
+            "mode": "quick",
+            "run_id": "run",
+            "counts": {"PASS": 1, "FAIL": 2, "SETUP": 1},
+            "checks": self.CHECKS if checks is None else checks,
+        }
+        (self.base / "service-check.json").write_text(json.dumps(document), encoding="utf-8")
+
+    #: Each subject restarts nothing twice and records what it was asked to restart.
+    PRELUDE = """
+set -euo pipefail
+source "${HARNESS_ROOT}/tools/runtime.sh"
+SERVICE_REPORT_NAME=service-check.json
+SERVICE_REPAIR_SECONDS=6
+harness_compose() {
+  case "$1" in
+    restart) shift
+             printf '%s\\n' "$*" >>"${RUNTIME}/compose.log"
+             return 0 ;;
+    ps) printf 'container\\n'
+        return 0 ;;
+  esac
+  return 0
+}
+"""
+
+    def launch(self, body):
+        return subprocess.run(["/bin/bash", "-c", self.PRELUDE + body], env=self.env,
+                              capture_output=True, text=True, timeout=60, check=False)
+
+    def test_a_restartable_failure_restarts_its_services_once_and_says_so(self):
+        self.report()
+        result = self.launch(
+            'repaired=$(harness_service_repair "${REPORT}" "${SERVICE_REPAIR_SECONDS}")\n'
+            'printf "REPAIRED=%s\\n" "${repaired}"\n'
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "REPAIRED=search")
+        self.assertEqual((self.base / "compose.log").read_text().splitlines(),
+                         ["search-adapter searxng"],
+                         "one restart call naming both containers, in a stable order")
+        self.assertIn("Restarting search-adapter searxng", result.stderr)
+        self.assertIn("one attempt", result.stderr)
+
+    def test_a_failure_the_launcher_cannot_touch_restarts_nothing(self):
+        self.report(checks=[self.CHECKS[0], self.CHECKS[2]])
+        result = self.launch(
+            'repaired=$(harness_service_repair "${REPORT}" "${SERVICE_REPAIR_SECONDS}")\n'
+            'printf "REPAIRED=[%s]\\n" "${repaired}"\n'
+        )
+        self.assertEqual(result.stdout.strip(), "REPAIRED=[]")
+        self.assertFalse((self.base / "compose.log").exists())
+        self.assertEqual(result.stderr, "")
+
+    def test_the_warning_lists_what_was_left_alone_with_the_reason_it_was_left(self):
+        self.report()
+        result = self.launch('harness_service_notice "${REPORT}" ""')
+        self.assertIn("could not be repaired by the launcher", result.stderr)
+        self.assertIn("context7 (mcp): served off this host", result.stderr)
+        self.assertIn("github (mcp): needs a value only you can give it", result.stderr)
+        self.assertNotIn("search", result.stderr,
+                         "search is still awaiting its restart, so it is not yet a leftover")
+
+    def test_a_service_restarted_and_still_failing_is_reported_as_that(self):
+        self.report()
+        result = self.launch('harness_service_notice "${REPORT}" "search"')
+        self.assertIn("search (service): restarted search-adapter searxng and it still fails",
+                      result.stderr)
+
+    def test_a_stack_with_nothing_wrong_hears_nothing(self):
+        self.report(checks=[self.CHECKS[0]], state="complete", exit_code=0)
+        result = self.launch('harness_service_notice "${REPORT}" ""')
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+
+    def test_an_unfinished_report_is_not_a_verdict(self):
+        self.report(state="pending")
+        for body in ('harness_service_notice "${REPORT}" ""',
+                     'repaired=$(harness_service_repair "${REPORT}" 6); printf "%s" "${repaired}"'):
+            with self.subTest(body=body):
+                result = self.launch(body)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+
+    def test_a_broken_exceptions_file_silences_nothing_and_says_why(self):
+        self.report()
+        (self.base / "service-check-exceptions.json").write_text('{"schema_version": 99}',
+                                                                 encoding="utf-8")
+        result = self.launch(
+            'python3 "${HARNESS_ROOT}/tools/check_report.py" query --report "${REPORT}"'
+            ' --select blocked --exceptions "${RUNTIME}/service-check-exceptions.json" >/dev/null'
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("is not schema version 1, so nothing is accepted", result.stderr)
+
+    def test_colour_is_left_out_when_the_terminal_cannot_take_it(self):
+        self.report()
+        result = self.launch('harness_service_notice "${REPORT}" "search"')
+        self.assertNotIn("\x1b", result.stderr, "piped output must carry no escape bytes")
+        self.assertIn("!!", result.stderr, "the marker is what survives without colour")
+
+    def test_colour_returns_for_a_terminal_that_advertises_one(self):
+        script = ('source "${HARNESS_ROOT}/tools/runtime.sh"\n'
+                  'printf "%s!! service checks failed%s\\n" "$(harness_sgr error)"'
+                  ' "$(harness_sgr reset)"\n')
+        environment = {**self.env, "TERM": "xterm-256color"}
+        environment.pop("NO_COLOR", None)
+        painted = run_in_pty(["/bin/bash", "-c", script], env=environment)
+        self.assertIn(b"\x1b[1;31m", painted.output)
+        self.assertIn(b"!! service checks failed", painted.output)
+        plain = run_in_pty(["/bin/bash", "-c", script], env={**environment, "NO_COLOR": "1"})
+        self.assertNotIn(b"\x1b[1;31m", plain.output)
+        self.assertIn(b"!! service checks failed", plain.output)
+
+
 class PromptsScriptTests(unittest.TestCase):
     """``./prompts.sh`` is a dispatcher, so these tests check the dispatch and the guards.
 

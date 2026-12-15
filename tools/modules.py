@@ -276,6 +276,24 @@ def assemble(root, runtime, modules, workspace):
             raise ValueError("MCP contracts require an owning mcp.json")
     write_json(target / "mcp.json", mcp)
     write_json(target / "mcp-contracts.json", {"schema_version": 1, "servers": contracts})
+    # The session notice stages the same reviewed suppressions the launcher reads, because it runs
+    # inside the agent container and the container is given no bind of the harness root. Staged
+    # beside the contracts, which arrive by the same route, so both readers open one document; an
+    # absent file stages the empty schema rather than leaving the container's reader with nothing to
+    # open, and a malformed one refuses the assembly the way every other reviewed input here does.
+    document = {"schema_version": 1, "exceptions": []}
+    origin = root / "service-check-exceptions.json"
+    if origin.is_file():
+        try:
+            document = json.loads(origin.read_text(encoding="utf-8"))
+        except ValueError as error:
+            raise ValueError(
+                f"service-check-exceptions.json is not readable JSON: {error}") from error
+        if not isinstance(document, dict) or document.get("schema_version") != 1:
+            raise ValueError("service-check-exceptions.json must be a schema_version 1 document")
+        if not isinstance(document.get("exceptions"), list):
+            raise ValueError("service-check-exceptions.json needs an exceptions list")
+    write_json(target / "service-check-exceptions.json", document)
     for module in modules:
         initialize(workspace, module.get("workspace_directories", []))
     if __package__:

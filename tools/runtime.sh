@@ -323,6 +323,85 @@ harness_prompt_image_id() {
   docker image inspect "adrc-kimi-agent:${HARNESS_IMAGE_SUFFIX}" --format '{{.Id}}' 2>/dev/null || true
 }
 
+# Launcher colour, from the same semantic roles tools/tui/caps.py gives the interactive screens:
+# `error` is bold red, `warn` yellow, `dim` the recessive second plan. That file documents that a
+# message never carries its meaning on colour alone, so every caller here pairs the paint with a
+# text marker, and NO_COLOR, TERM=dumb, or a redirected standard error take the paint away and
+# leave the marker. Standard error is the tested stream because that is where these messages go.
+harness_sgr() {
+  if [[ -n "${NO_COLOR:-}" || "${TERM:-}" == dumb || ! -t 2 ]]; then
+    return 0
+  fi
+  case "${1}" in
+    error) printf '\033[1;31m' ;;
+    warn) printf '\033[33m' ;;
+    dim) printf '\033[2m' ;;
+    reset) printf '\033[0m' ;;
+  esac
+}
+
+# One projection of a service-check report, or nothing. The parsing lives in tools/check_report.py
+# so the launcher never holds a second idea of what a problem is; a missing or pending report is an
+# absent verdict rather than a good one, so it prints nothing and the caller stays silent.
+harness_service_query() {
+  local report=${1} select=${2} repaired=${3:-}
+  local -a query=(python3 "${HARNESS_ROOT}/tools/check_report.py" query
+                  --report "${report}" --select "${select}"
+                  --exceptions "${HARNESS_ROOT}/service-check-exceptions.json")
+  [[ -n "${repaired}" ]] && query+=(--repaired "${repaired}")
+  "${query[@]}" || true
+}
+
+# Restart what a failed service-check result says is restartable, once, and print the result names
+# it acted for. One cycle is the whole budget: a service that still fails after being restarted is
+# not failing because it is down, and a second restart only delays the sentence that says so. The
+# names come back comma-joined because that is what tells the follow-up query to report a remaining
+# failure as "restarted and still failing" rather than as something it never tried.
+harness_service_repair() {
+  local report=${1} seconds=${2}
+  local projection names targets
+  local -a services=()
+  projection=$(harness_service_query "${report}" restart)
+  names=$(sed -n 's/^names\t//p' <<<"${projection}")
+  [[ -n "${names}" ]] || return 0
+  targets=$(sed -n 's/^targets\t//p' <<<"${projection}")
+  read -r -a services <<<"${targets}"
+  printf '%s!! Restarting %s after a failed service check; one attempt, then the verdict as it stands.%s\n' \
+    "$(harness_sgr dim)" "${targets}" "$(harness_sgr reset)" >&2
+  if ! harness_compose restart "${services[@]}" >/dev/null 2>&1; then
+    printf '%s!! %s could not be restarted at all, so the stack was left as it is.%s\n' \
+      "$(harness_sgr warn)" "${targets}" "$(harness_sgr reset)" >&2
+  elif ! harness_compose up --detach --wait --wait-timeout "${seconds}" "${services[@]}" \
+      >/dev/null 2>&1; then
+    # Compose's own `--wait` is the only definition of "up" worth using here: each restartable
+    # container already declares a healthcheck in the compose file, so a launcher-side poll loop
+    # would be a second copy of that promise plus a guess about how long to wait between looks.
+    printf '%s!! %s did not report healthy within %ss.%s\n' \
+      "$(harness_sgr warn)" "${targets}" "${seconds}" "$(harness_sgr reset)" >&2
+  fi
+  printf '%s' "${names}"
+}
+
+# The one message the operator has to be able to not miss, and it is deliberately reserved: this
+# prints only for what self-repair could not touch, so the colour keeps meaning "your attention is
+# wanted now" rather than "the launcher has something to say". Repairs are reported by
+# harness_service_repair in dim type, and an accepted exception is not a warning at all.
+harness_service_notice() {
+  local report=${1} repaired=${2} kind name why
+  local blocked
+  blocked=$(harness_service_query "${report}" blocked "${repaired}")
+  [[ -n "${blocked}" ]] || return 0
+  printf '\n%s!! Service checks could not be repaired by the launcher:%s\n' \
+    "$(harness_sgr error)" "$(harness_sgr reset)" >&2
+  while IFS=$'\t' read -r kind name why; do
+    [[ -n "${name}" ]] || continue
+    printf '%s!!   %s (%s): %s%s\n' \
+      "$(harness_sgr error)" "${name}" "${kind}" "${why}" "$(harness_sgr reset)" >&2
+  done <<<"${blocked}"
+  printf '%s!! The stack stays up, and this launch keeps the full verdict in %s.%s\n' \
+    "$(harness_sgr dim)" "${report}" "$(harness_sgr reset)" >&2
+}
+
 # The floor below is the minimum Docker Compose whose `config --format json` output the
 # confinement gate can read honestly. Releases before v5.0.2 serialise an explicit
 # `create_host_path: false` as a missing key (the field was a Go bool carrying `omitempty`),

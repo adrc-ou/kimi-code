@@ -86,6 +86,29 @@ timeout_ms = 0
 
 
 # ============================================================
+# Launch diagnostics handed to the session
+#
+# The service check is advisory and its launcher line is scrollback, so a degraded stack can sit in
+# front of an agent that was never told: it finds out mid-task, by failing, and spends the turn
+# wondering whether the fault is its own. This hook passes the same verdict once per pass into the
+# model's context. It reads only, and the classification is shared with the launcher through
+# tools/check_report.attention, so the two surfaces cannot disagree about what is broken.
+#
+# Hooks are fail-open upstream -- an error or a timeout here is logged and the prompt proceeds --
+# which is the only right shape for a message that must never become a gate. Two constraints come
+# from Kimi itself: [[hooks]] accepts exactly event, matcher, command and timeout, because any other
+# field makes the whole configuration file fail to load; and `hooks` is not a user-owned key, so a
+# hook an operator writes into ~/.kimi-code/config.toml is replaced at the next launch by what is
+# here. Widen runtime/config-policy.json deliberately if that swap is wanted instead.
+# ============================================================
+
+[[hooks]]
+event = "UserPromptSubmit"
+command = "python3 /opt/kimi-runtime/tools/check_notice.py"
+timeout = 5
+
+
+# ============================================================
 # Generated model and provider configuration
 #
 # tools/render_runtime.py replaces the marker line below with the [providers.*], [models.*]

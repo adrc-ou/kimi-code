@@ -18,6 +18,12 @@ known-first-party = ["local_engine_contract"]
 "tests/*" = ["S105", "S106"]
 "modules/*/tests/*" = ["S105", "S106"]
 "proxy/model_proxy.py" = ["E402", "I001"]
+# The session notice reads the report the checker writes and drops its own once-per-verdict marker
+# beside it, both under /tmp -- a per-container tmpfs with exactly one uid in it, mounted noexec,
+# that disappears with the container. The paths are the same ones start.sh already names as
+# SERVICE_REPORT_CONTAINER, so threading them through the hook command line would put a second copy
+# of one string in a second reviewed file to satisfy a rule about shared temporary directories.
+"tools/check_notice.py" = ["S108"]
 # The dashboard's conformance checker deliberately imports the whole vocabulary
 # under test rather than enumerating it: it asserts properties of the rendered picture
 # (borders, chart axes, tier parity, the ANSI round trip), and a checker that had to be

@@ -36,8 +36,10 @@ runs, and a green result means nothing about fair-use enforcement.
 
    The JSON report stamps itself with `generated_at`, `mode`, the launch's
    `run_id` and `state` (`pending` or `complete`). It holds one
-   `{kind, name, status, detail}` entry per check, MCP `compatibility` findings,
-   a `counts` summary and the exit verdict. A pending report has no verdict and
+   `{kind, name, status, detail, repair}` entry per check - plus `why` when nothing
+   can be repaired and `targets` when a container can be restarted - together with
+   MCP `compatibility` findings, a `counts` summary and the exit verdict. A pending
+   report has no verdict and
    must not be read as a pass. Only a completed report from the current launch
    and pass replaces it. It survives the launch
    that produced it; the log, which also carries raw container output, does not.
@@ -48,6 +50,66 @@ runs, and a green result means nothing about fair-use enforcement.
    by hand, `./shell.sh` opens a container shell and
    `/opt/serena/bin/python /opt/kimi-runtime/tools/check_services.py --full`
    repeats the pass there.
+
+### What the launcher repairs before it speaks
+
+The check stays advisory: no verdict fails or blocks a launch. What is not advisory
+is the launcher's own effort. A result whose `repair` is `restart` names compose
+services the launcher owns, and it acts on them before saying anything: one
+`docker compose restart`, then `docker compose up --detach --wait` so Compose's
+own declared healthcheck decides when the service is back rather than a
+launcher-side guess, then one more pass. Only what survives that is reported, and
+the report is classified rather than counted:
+
+| `repair` | Meaning | Launcher action |
+| --- | --- | --- |
+| `restart` | A compose service this stack owns | restart once, wait for health, re-check |
+| `reprobe` | An MCP server Kimi starts inside the agent container | none: no host process owns it |
+| `remote` | An MCP server hosted elsewhere | none: an outage or a credential, not local state |
+| `operator` | A `SETUP` or `MANUAL` verdict | none: only you can supply the value |
+| `none` | No restart action is declared, which includes the agent container itself | none: restarting it ends the session |
+
+A warning is therefore printed only for what self-repair could not finish, in bold
+red on a terminal that advertises colour, and every line carries the reason from
+the table - which is the point of the message. `!!` prefixes each line so the same
+sentence survives `NO_COLOR`, `TERM=dumb`, and a redirected terminal, where the
+colour is dropped and the marker is not. Repairs the launcher did make are said in
+dim type, never in red: a service that came back is not a demand on your
+attention, and a warning that also reports successes stops being believed.
+
+`service-check-exceptions.json` at the repository root is the one way to make a
+known gap quiet without muting the check. Each entry names a `service`, an `owner`,
+a `reason`, and an `expires` date, in the same shape as
+`vulnerability-exceptions.json`. An entry that is expired or missing any field is
+not honoured and says so on the terminal, so a suppression cannot outlive its
+reason or silence a service by typo. It quiets the message only: the report still
+carries the failing verdict, and the launcher still attempts whatever repair it
+owns for that name.
+
+### What the session is told
+
+A launcher line is scrollback, and a degraded stack in front of an agent that was
+never told about it costs a turn of the agent diagnosing somebody else's outage. So
+`runtime/config.toml` stages one hook, `UserPromptSubmit`, running
+`/opt/kimi-runtime/tools/check_notice.py` inside the agent container against
+the container's own `/tmp/service-check.json`. It injects the verdict as context once
+per session per verdict -- the signature covers the pass mode and the run id, so the
+background pass landing a worse result is said again, and the same result is not said
+twice. It names every left problem, including the ones labelled `restart` (the
+launcher owns a restart for those) and `accepted` (signed off, with the expiry).
+Acceptance is what makes that difference: it quiets the operator's red block, not the
+agent's briefing, because an agent that is never told a service is degraded
+discovers it by failing.
+
+Two constraints come from Kimi rather than from here, and both are asserted in the
+tests. `[[hooks]]` accepts exactly `event`, `matcher`, `command` and `timeout`: any
+other field fails the whole configuration file, and the launch would run on defaults
+instead of on this stack's models. And hooks are fail-open upstream -- an error or a
+timeout in this script is logged and the prompt proceeds -- which is why it is allowed
+to sit in front of every message. `hooks` is not a user-owned key, so a hook an
+operator adds to `~/.kimi-code/config.toml` is replaced at the next launch; widen
+`runtime/config-policy.json` deliberately if owning hooks from inside a session is
+wanted instead.
 
 Quick mode checks Kimi web, proxy health, search-adapter health, the local
 toolchain (every launcher requirement present on `PATH`, and the Playwright CLI able to start),

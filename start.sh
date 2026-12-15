@@ -79,6 +79,9 @@ SERVICE_CHECK_RUN_ID=$(python3 -c 'import secrets; print(secrets.token_hex(16))'
 # Long enough for Chromium, the language servers and a first session to finish starting: the whole
 # point of the background pass is to judge a settled stack rather than a busy one.
 SERVICE_SETTLE_SECONDS=45
+# The self-repair budget, chosen to match the settle window above rather than to add a second wait
+# of its own: one restart cycle, waited on for at most this long, then the verdict as it stands.
+SERVICE_REPAIR_SECONDS=45
 
 cleanup() {
   status=$?
@@ -616,6 +619,58 @@ collect_service_report() {
   return 0
 }
 
+# Run one checker pass, sending the deep pass' own output to the log because it lands while the
+# operator is already working. The launcher's own messages stay on the terminal in both cases.
+service_run() {
+  local log=${1:-}
+  shift
+  if [[ -n "${log}" ]]; then
+    "$@" >>"${log}" 2>&1
+  else
+    "$@"
+  fi
+}
+
+# One service pass, and the one self-repair cycle it may need. Returns non-zero when problems
+# remain, which is only ever read by the deep pass to date its own log.
+#
+# The pass is advisory and stays that way: nothing here stops or fails a launch. What changed is who
+# has to act. A failed result naming a compose service the launcher owns is restarted and re-checked
+# before anything is said, so the operator is not asked to fix a container the harness could have
+# restarted itself. The coloured block is then reserved for what survived that, and it carries the
+# reason self-repair did not apply -- because a warning with no reason attached tells the operator
+# nothing they can use. Everything the launcher did on its own is said in dim type, so the colour
+# keeps meaning "your attention is wanted now" rather than "the script has output".
+service_pass() {
+  local mode=${1} flag=${2:-} log=${3:-}
+  local host="${HARNESS_RUNTIME_DIR}/${SERVICE_REPORT_NAME}"
+  local -a command=(harness_compose exec -T kimi-agent /opt/serena/bin/python
+                    /opt/kimi-runtime/tools/check_services.py
+                    --report "${SERVICE_REPORT_CONTAINER}" --run-id "${SERVICE_CHECK_RUN_ID}")
+  [[ -n "${flag}" ]] && command+=("${flag}")
+  local repaired="" status=0
+  if service_run "${log}" "${command[@]}"; then
+    collect_service_report "${mode}"
+    return 0
+  fi
+  collect_service_report "${mode}"
+  repaired=$(harness_service_repair "${host}" "${SERVICE_REPAIR_SECONDS}")
+  if [[ -n "${repaired}" ]]; then
+    status=0
+    service_run "${log}" "${command[@]}" || status=$?
+    collect_service_report "${mode}"
+    if (( status == 0 )); then
+      printf '%s!! Self-repair cleared: %s.%s\n' \
+        "$(harness_sgr dim)" "${repaired}" "$(harness_sgr reset)" >&2
+      return 0
+    fi
+    harness_service_notice "${host}" "${repaired}"
+    return 1
+  fi
+  harness_service_notice "${host}" ""
+  return 1
+}
+
 # The quick pass proves that ports answer and enabled servers initialise; the full pass is the one
 # that calls a representative tool on each of them. Both run unattended on every launch now, and the
 # deep one waits for a settled stack so it is not judging the container while it is still busy
@@ -627,14 +682,11 @@ deep_service_check() {
   sleep "${SERVICE_SETTLE_SECONDS}"
   python3 tools/check_report.py pending --report "${HARNESS_RUNTIME_DIR}/${SERVICE_REPORT_NAME}" \
     --run-id "${SERVICE_CHECK_RUN_ID}" --mode full
-  if harness_compose exec -T kimi-agent /opt/serena/bin/python \
-      /opt/kimi-runtime/tools/check_services.py --full \
-      --report "${SERVICE_REPORT_CONTAINER}" --run-id "${SERVICE_CHECK_RUN_ID}" >>"${log}" 2>&1; then
-    echo "Full service check passed." >>"${log}"
+  if service_pass full --full "${log}"; then
+    echo "Full service check finished without problems." >>"${log}"
   else
     echo "Full service check reported problems; see the results above." >>"${log}"
   fi
-  collect_service_report full
   return 0
 }
 
@@ -659,18 +711,20 @@ if wait_for_url http://127.0.0.1:5494/api/v1/healthz "" "" 90; then
   warn_stale_prompts
   # Checked before the browser opens, on purpose: a readiness probe that competes with a first
   # session booting beside it can time out for reasons that say nothing about the service.
-  if ! harness_compose exec -T kimi-agent /opt/serena/bin/python \
-      /opt/kimi-runtime/tools/check_services.py --report "${SERVICE_REPORT_CONTAINER}" \
-      --run-id "${SERVICE_CHECK_RUN_ID}"; then
-    echo "Service checks need attention. The stack remains running; the results are above, and the full pass follows." >&2
-  fi
-  collect_service_report quick
+  service_pass quick || true
   echo "Full service check runs in ${SERVICE_SETTLE_SECONDS}s; verdict: ${HARNESS_RUNTIME_DIR}/service-check.log"
   # Detached from the terminal on purpose: the job runs while the operator is already working, and
   # its value is the log and the report, not a block of text that lands in the middle of a reply.
   # Redirecting at the launch site is also what keeps a backgrounded sleep from holding the
-  # launcher's own stdout open after the launch has finished.
-  deep_service_check >/dev/null 2>&1 &
+  # launcher's own stdout open after the launch has finished. Standard error needs the same care --
+  # an inherited pipe stays open for the life of the job, which is long after the launch is over --
+  # and so it goes to the terminal when there is one, because that is where a warning belongs, and
+  # to the log when there is not, because then the only reader is whoever goes looking.
+  service_notice_target="${HARNESS_RUNTIME_DIR}/service-check.log"
+  if [[ -t 2 ]] && : >/dev/tty 2>/dev/null; then
+    service_notice_target=/dev/tty
+  fi
+  deep_service_check >/dev/null 2>>"${service_notice_target}" &
   DEEP_CHECK_PID=$!
   # Selected local models were installed, sized, and validated before Compose.
   python3 tools/open_kimi_browser.py docker compose --env-file "${root}/.env" "${HARNESS_COMPOSE_FILES[@]}" || true

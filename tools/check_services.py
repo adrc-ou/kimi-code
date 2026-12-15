@@ -49,6 +49,41 @@ SMOKE_CALLS = {
 }
 
 
+#: What the launcher is able to do about a result, and the sentence that says so when the answer is
+#: nothing. This is deliberately not a retry policy: :func:`run_probe` already re-runs the one
+#: outcome a retry can explain (a timeout, which is indistinguishable from a cold start), and these
+#: classes answer the different question of whether there is anything on this host to act on.
+#:
+#: ``restart`` is the only class with an action, and its tuple names the compose services to
+#: restart. ``kimi-web`` is absent from that list because it is served by the agent container --
+#: which is the container this check runs inside and the session lives in, so restarting it is not
+#: a repair but a teardown. ComfyUI arrives through its module probe, which declares its own
+#: restartable services rather than being guessed at from a name.
+RESTART_TARGETS = {
+    "model-proxy": ("model-proxy",),
+    "search": ("searxng", "search-adapter"),
+}
+
+#: The reasons a result cannot be repaired from the launcher, each paired with the class the
+#: summary groups by. Order matters only in that a SETUP verdict outranks a transport fact: a
+#: server that needs a key has a human answer whether or not it is also remote.
+UNREPAIRABLE = {
+    "operator": (
+        "needs a value only you can give it, so there is no service state here for the launcher "
+        "to change"
+    ),
+    "reprobe": (
+        "Kimi starts this server inside the agent container, so no host-side process owns it; "
+        "the launcher can check again, which it has"
+    ),
+    "remote": (
+        "served off this host, so a failure here is an upstream outage or a credential, neither "
+        "of which the launcher can act on"
+    ),
+    "none": "the launcher declares no restart action for this name, so it has nothing it can "
+            "safely restart; add it to RESTART_TARGETS only once its health endpoint is known",
+}
+
 #: The services this tool probes on every run without ``--server``, before any module adds a
 #: ``service_<name>.py`` of its own. Each name must resolve inside :func:`service_probe` -- through
 #: the local-tools branch, a probe module, or the health-url map -- and nothing but this constant
@@ -120,6 +155,46 @@ def unmounted_bearer_variable(config, env):
     if variable and not env.get(variable, "").strip():
         return variable
     return None
+
+
+def repair_advice(kind, name, status, server=None, declared=()):
+    """Classify what the launcher can do about one result, and say why when it can do nothing.
+
+    Computed in the parent, because the parent holds the server definitions and the launcher's own
+    service map, while the worker knows only how to ask one question. ``declared`` is the exception:
+    a module probe may name the compose services it owns, which keeps that fact inside the module
+    rather than in a central map of things this repository does not know about.
+
+    Every status is classified, including the good ones, so a reader of the report never has to tell
+    "not repairable" apart from "not asked".
+    """
+    if status == "PASS":
+        return {"repair": "ok", "why": "", "targets": []}
+    if status == "SKIP":
+        return {"repair": "skipped", "why": "disabled in the MCP configuration, so nothing was "
+                                             "attempted", "targets": []}
+    if status == "MANUAL":
+        return {"repair": "operator", "why": UNREPAIRABLE["operator"], "targets": []}
+    if status == "SETUP":
+        # The verdict already names the variable or the service; the reason here says only why no
+        # amount of restarting would supply it.
+        return {"repair": "operator", "why": UNREPAIRABLE["operator"], "targets": []}
+
+    targets = list(declared) or list(RESTART_TARGETS.get(name, ()))
+    if targets and kind == "service":
+        return {"repair": "restart", "why": "", "targets": targets}
+    if kind == "service" and name == "kimi-web":
+        return {
+            "repair": "none",
+            "why": "served by the agent container, which is where this session and this check are "
+                   "running: restarting it is a teardown, not a repair",
+            "targets": [],
+        }
+    if kind == "service":
+        return {"repair": "none", "why": UNREPAIRABLE["none"], "targets": []}
+    if str((server or {}).get("url", "")).startswith(("http://", "https://")):
+        return {"repair": "remote", "why": UNREPAIRABLE["remote"], "targets": []}
+    return {"repair": "reprobe", "why": UNREPAIRABLE["reprobe"], "targets": []}
 
 
 def serena_language_server(text):
@@ -546,12 +621,14 @@ def main():
             print(f"SKIP  MCP {name}: disabled", flush=True)
             results.append({"kind": "mcp", "name": name, "status": "SKIP",
                             "detail": "server is disabled",
+                            **repair_advice("mcp", name, "SKIP"),
                             "compatibility": {"verdict": "skipped"}})
         elif server.get("auth") == "oauth" or name == "nvidia-cuda-docs":
             print(f"MANUAL MCP {name}: verify OAuth connection in Kimi /mcp", flush=True)
             manual = True
             results.append({"kind": "mcp", "name": name, "status": "MANUAL",
                             "detail": "OAuth connection is checked in Kimi",
+                            **repair_advice("mcp", name, "MANUAL", server),
                             "compatibility": {"verdict": "manual"}})
         else:
             jobs.append(("mcp", name))
@@ -568,6 +645,14 @@ def main():
             status, detail = result["status"], result["detail"]
             failed |= status == "FAIL"
             manual |= status == "SETUP"
+            advice = repair_advice(
+                kind, name, status, config.get(name) if kind == "mcp" else None
+            )
+            result["repair"] = advice["repair"]
+            if advice["why"]:
+                result["why"] = advice["why"]
+            if advice["targets"]:
+                result["targets"] = advice["targets"]
             results.append({"kind": kind, "name": name, **result})
             print(f"{status:5} {kind} {name}: {detail}", flush=True)
     verdicts = Counter(
