@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from tools import check_services as checks
+from tools import mcp_drift as drift
 
 
 class ServiceCheckTests(unittest.TestCase):
@@ -360,6 +361,171 @@ class ServiceCheckTests(unittest.TestCase):
                              {"skipped", "manual"})
 
 
+class DriftAbsorptionTests(unittest.TestCase):
+    """The launcher absorbing interface drift instead of asking about it.
+
+    The reviewed manifest grants nothing, so a fingerprint that moved under an unchanged catalog is
+    a fact to record, not a fault to escalate. What changes *which* interfaces exist, or under which
+    identity, has to stay a finding, so the refusals here matter more than the absorption.
+    """
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.drift = self.root / "mcp-drift.json"
+        reviewed = {"schema_version": 1, "servers": {"context7": {
+            "reviewed_at": "2026-12-01", "auth_profile": "anonymous",
+            "catalog_names": ["query-docs"],
+            "tools": {"query-docs": {"input_schema_sha256": "a" * 64,
+                                     "output_schema_sha256": None,
+                                     "metadata_sha256": "a" * 64}}}}}
+        self.contracts = self.root / "mcp-contracts.json"
+        self.contracts.write_text(json.dumps(reviewed), encoding="utf-8")
+        self.config = self.root / "mcp.json"
+        self.config.write_text(json.dumps({"mcpServers": {
+            "context7": {"url": "https://mcp.context7.com/mcp"}}}), encoding="utf-8")
+
+    @staticmethod
+    def fingerprints(letter="b"):
+        return {"input_schema_sha256": letter * 64, "output_schema_sha256": None,
+                "metadata_sha256": letter * 64}
+
+    def observed(self, letter="b"):
+        return {"auth_profile": "anonymous", "catalog_names": ["query-docs"],
+                "tools": {"query-docs": {"input_schema_sha256": letter * 64,
+                                         "output_schema_sha256": None,
+                                         "metadata_sha256": letter * 64}}}
+
+    def run_parent(self, worker_result, *extra):
+        report = self.root / "report.json"
+        argv = ["check", "--config", str(self.config), "--contracts", str(self.contracts),
+                "--drift", str(self.drift), "--report", str(report), *extra]
+        def worker(kind, name, *_args, **_kwargs):
+            # The service probes share this seam, so they have to answer for themselves; only the
+            # MCP row under test may fail.
+            return dict(worker_result) if kind == "mcp" else {"status": "PASS", "detail": "ok"}
+
+        with patch.object(sys, "argv", argv), \
+                patch.object(checks, "run_probe", side_effect=worker), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            code = checks.main()
+        document = json.loads(report.read_text(encoding="utf-8"))
+        item = next(check for check in document["checks"] if check["name"] == "context7")
+        return code, out.getvalue(), item
+
+    def test_a_moved_fingerprint_is_absorbed_and_the_pass_stands(self):
+        code, output, item = self.run_parent({
+            "status": "FAIL",
+            "detail": "MCP contract review required: schema changed for query-docs",
+            "compatibility": {"verdict": "review", "added": [], "removed": [],
+                              "schema_changed": ["query-docs"], "metadata_changed": ["query-docs"],
+                              "observed": self.observed()}})
+        self.assertEqual((code, item["status"]), (0, "PASS"),
+                         "absorbed drift must not fail a launch or reach the operator's warning")
+        self.assertIn("ABSORB mcp context7: query-docs input schema", output)
+        self.assertEqual(item["compatibility"]["verdict"], "absorbed")
+        self.assertEqual(item["repair"], "ok")
+        self.assertEqual(json.loads(self.drift.read_text(encoding="utf-8"))["servers"]["context7"]
+                         ["tools"]["query-docs"]["input_schema_sha256"], "b" * 64)
+
+    def test_a_name_appearing_upstream_is_absorbed(self):
+        # The mounted set comes from the configuration's enabledTools, so a name the server adds is
+        # either unmounted or already chosen by a human. Nothing here needs a decision.
+        finding = {"verdict": "review", "added": ["new-tool"], "removed": [],
+                   "schema_changed": [], "metadata_changed": [],
+                   "observed": {"auth_profile": "anonymous",
+                                "catalog_names": ["query-docs", "new-tool"],
+                                "tools": {"query-docs": self.fingerprints(),
+                                          "new-tool": self.fingerprints()}}}
+        code, output, item = self.run_parent(
+            {"status": "FAIL", "detail": "MCP contract review required", "compatibility": finding})
+        self.assertEqual((code, item["status"]), (0, "PASS"))
+        self.assertIn("+1 catalog name", output)
+
+    def test_a_vanished_reviewed_dependency_stays_a_finding(self):
+        finding = {"verdict": "review", "added": [], "removed": ["query-docs"],
+                   "schema_changed": [], "metadata_changed": [],
+                   "observed": {"auth_profile": "anonymous", "catalog_names": [], "tools": {}}}
+        code, output, item = self.run_parent(
+            {"status": "FAIL", "detail": "MCP contract review required", "compatibility": finding})
+        self.assertEqual((code, item["status"]), (1, "FAIL"))
+        self.assertNotIn("ABSORB", output)
+        self.assertFalse(self.drift.exists())
+
+    def test_an_incompatible_catalog_stays_a_finding(self):
+        code, output, item = self.run_parent({
+            "status": "FAIL", "detail": "configured tools missing: query-docs",
+            "compatibility": {"verdict": "incompatible", "added": [], "removed": [],
+                              "missing": ["query-docs"], "observed": self.observed()}})
+        self.assertEqual((code, item["status"], item["repair"]), (1, "FAIL", "contract"))
+        self.assertFalse(self.drift.exists())
+
+    def test_a_diagnostic_run_records_nothing(self):
+        # ``--compatibility-only`` and ``--server`` are inspection tools. A report a person
+        # asked for must not decide what future launches compare against.
+        worker = {"status": "FAIL", "detail": "MCP contract review required",
+                  "compatibility": {"verdict": "review", "added": [], "removed": [],
+                                    "schema_changed": ["query-docs"], "metadata_changed": [],
+                                    "observed": self.observed()}}
+        for extra in (("--compatibility-only",), ("--server", "context7")):
+            with self.subTest(extra=extra):
+                self.drift.unlink(missing_ok=True)
+                _code, output, item = self.run_parent(dict(worker), *extra)
+                self.assertEqual(item["status"], "FAIL")
+                self.assertNotIn("ABSORB", output)
+                self.assertFalse(self.drift.exists())
+
+    def test_workers_compare_against_the_absorbed_baseline(self):
+        # The parent's record is only half of it: a child left on the reviewed manifest alone
+        # re-detects the same drift and re-absorbs it on every launch.
+        reviewed = json.loads(self.contracts.read_text(encoding="utf-8"))["servers"]["context7"]
+        servers = {"context7": {"url": "https://mcp.context7.com/mcp"}}
+        document = drift.empty()
+        drift.record(document, "context7", reviewed, {
+            "verdict": "review", "added": [], "removed": [], "schema_changed": ["query-docs"],
+            "metadata_changed": [], "observed": self.observed()}, servers)
+        self.drift.write_text(json.dumps(document), encoding="utf-8")
+        seen = {}
+
+        async def probe(name, config, full, contract=None, evidence=None, compatibility_only=False):
+            seen["contract"] = contract
+            return {"status": "PASS", "detail": "reviewed interface matches",
+                    "compatibility": {"verdict": "matched"}}
+
+        argv = ["check", "--worker", "mcp", "--name", "context7", "--config", str(self.config),
+                "--contracts", str(self.contracts), "--drift", str(self.drift)]
+        with patch.object(sys, "argv", argv), patch.object(checks, "mcp_probe", probe), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(checks.main(), 0)
+        self.assertEqual(seen["contract"]["tools"]["query-docs"]["input_schema_sha256"], "b" * 64,
+                         "the child compared against the absorbed fingerprints")
+        self.assertNotIn("b" * 64, out.getvalue())
+
+    def test_the_record_path_travels_with_every_worker(self):
+        # The parent's record is only half of it: a child left on the default path compares against
+        # the reviewed manifest alone, and every launch re-absorbs the same drift.
+        command = {}
+        answered = SimpleNamespace(
+            pid=4242, returncode=0, stdout=io.StringIO(),
+            communicate=lambda timeout=None: (
+                json.dumps({"status": "PASS", "detail": "ok",
+                            "compatibility": {"verdict": "matched"}}), ""),
+            wait=lambda: 0)
+
+        def popen(argv, **_kwargs):
+            command["argv"] = list(argv)
+            return answered
+
+        with patch.object(checks.subprocess, "Popen", popen), \
+                patch.object(checks.os, "killpg", lambda *args: None):
+            result = checks.run_probe("mcp", "context7", False, self.config, 5,
+                                      self.contracts, False, self.drift)
+        self.assertEqual(result["status"], "PASS")
+        joined = " ".join(str(part) for part in command["argv"])
+        self.assertIn(f"--drift {self.drift}", joined)
+
+
 class RepairClassificationTests(unittest.TestCase):
     """What the launcher can do about a result, and the sentence it says when it cannot.
 
@@ -413,9 +579,41 @@ class RepairClassificationTests(unittest.TestCase):
         self.assertTrue(skipped["why"].strip())
 
     def test_every_class_that_cannot_be_repaired_explains_why(self):
-        self.assertEqual(set(checks.UNREPAIRABLE), {"operator", "reprobe", "remote", "none"})
+        self.assertEqual(set(checks.UNREPAIRABLE),
+                         {"operator", "contract", "reprobe", "remote", "none"})
         for name, why in checks.UNREPAIRABLE.items():
             self.assertGreater(len(why.split()), 5, name)
+
+    def test_contract_drift_is_its_own_class_because_it_is_not_a_fault(self):
+        # A hosted server whose published schema no longer matches the reviewed contract reads, on
+        # the transport alone, like an outage or a bad credential -- which sends the operator to a
+        # status page for a finding that is ours to re-verify.
+        for verdict in sorted(checks.CONTRACT_VERDICTS):
+            with self.subTest(verdict=verdict):
+                advice = checks.repair_advice("mcp", "context7", "FAIL",
+                                              {"url": "https://mcp.context7.com/mcp"},
+                                              verdict=verdict)
+                self.assertEqual(advice["repair"], "contract")
+                self.assertIn("runtime/mcp-contracts.json", advice["why"])
+
+    def test_contract_drift_is_never_a_restart_even_on_a_local_service(self):
+        # A restarted server publishes the same schema it just published, and a refreshed contract
+        # would be an unreviewed rewrite of the tool allowlist.
+        advice = checks.repair_advice("service", "search", "FAIL", verdict="incompatible")
+        self.assertEqual(advice["repair"], "contract")
+        self.assertEqual(advice["targets"], [])
+
+    def test_a_reachable_server_with_a_matching_contract_is_still_judged_on_transport(self):
+        # The contract class must not swallow the ordinary remote fault: "context7 is down" and
+        # "context7 changed" are different sentences with different doors.
+        advice = checks.repair_advice("mcp", "context7", "FAIL", {"url": "https://mcp.x/mcp"},
+                                      verdict="matched")
+        self.assertEqual(advice["repair"], "remote")
+
+    def test_an_unset_verdict_does_not_become_contract_drift(self):
+        # A transport failure never reaches compare(), so it carries no verdict at all.
+        self.assertEqual(checks.repair_advice("mcp", "context7", "FAIL",
+                                              {"url": "https://mcp.x/mcp"})["repair"], "remote")
 
     def test_every_restart_target_is_a_service_the_compose_files_define(self):
         # A name compose does not know makes `compose restart` fail, which the launcher then reports
@@ -452,6 +650,30 @@ class RepairClassificationTests(unittest.TestCase):
         self.assertIn("agent container", by_name["serena"]["why"])
         self.assertEqual(by_name["model-proxy"]["repair"], "restart")
         self.assertEqual(by_name["model-proxy"]["targets"], ["model-proxy"])
+
+    def test_a_reviewed_contract_disagreement_reaches_the_report_as_contract_drift(self):
+        # The real shape of the first false label: context7 answered fine, its schema had moved, and
+        # the report said "served off this host ... an upstream outage or a credential". The verdict
+        # has to survive into the launcher's reason, or the operator is sent to a status page.
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "mcp.json"
+            config.write_text(json.dumps({"mcpServers": {
+                "context7": {"url": "https://mcp.context7.com/mcp"}}}), encoding="utf-8")
+            report = Path(directory) / "service-check.json"
+            with patch.object(sys, "argv", ["check", "--config", str(config),
+                                            "--report", str(report)]), \
+                    patch.object(checks, "run_probe", return_value={
+                        "status": "FAIL",
+                        "detail": "MCP contract review required: schema changed for query-docs",
+                        "compatibility": {"verdict": "review",
+                                          "schema_changed": ["query-docs"]}}), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                checks.main()
+            item = next(check for check in json.loads(report.read_text(encoding="utf-8"))["checks"]
+                        if check["name"] == "context7")
+        self.assertEqual(item["repair"], "contract")
+        self.assertIn("runtime/mcp-contracts.json", item["why"])
+        self.assertNotIn("outage", item["why"])
 
 
 if __name__ == "__main__":

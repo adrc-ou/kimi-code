@@ -15,6 +15,10 @@
     "context7": {
       "url": "https://mcp.context7.com/mcp",
       "enabled": true,
+      "enabledTools": [
+        "query-docs",
+        "resolve-library-id"
+      ],
       "startupTimeoutMs": 30000,
       "toolTimeoutMs": 120000
     },

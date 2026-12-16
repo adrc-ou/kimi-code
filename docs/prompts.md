@@ -506,9 +506,11 @@ Per-profile built-in counts, read from the bundle's own tool-name arrays:
 `AGENT_TOOLS` **32**, `CODER_TOOLS` **22**, `EXPLORE_TOOLS` **8**,
 `PLAN_TOOLS` **7**. MCP tools are then appended per request, and on this stack
 they dominate — `runtime/mcp.json` enables `chrome-devtools` and `serena` with all
-tools and `deepwiki` with `enabledTools` narrowed to three. Each server's
+tools, and lists `deepwiki` and `context7` against explicit `enabledTools`. Each server's
 descriptions are its own, not Kimi's, so the harness cannot shorten them except by
-narrowing `enabledTools` or disabling the server.
+narrowing `enabledTools` or disabling the server. That allowlist is also the
+guarantee behind automatic MCP drift absorption: with it, a name the server adds
+cannot reach the session, so recording the addition is bookkeeping.
 
 > The **byte** cost of the assembled `tools` array was measured twice by
 > independent reads that disagreed (33 tools / 54 KB versus roughly 81 tools for

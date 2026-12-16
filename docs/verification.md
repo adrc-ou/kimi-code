@@ -64,10 +64,30 @@ the report is classified rather than counted:
 | `repair` | Meaning | Launcher action |
 | --- | --- | --- |
 | `restart` | A compose service this stack owns | restart once, wait for health, re-check |
+| `contract` | What the server publishes no longer matches the reviewed contract in a way a baseline edit cannot fix | none, deliberately: see below |
 | `reprobe` | An MCP server Kimi starts inside the agent container | none: no host process owns it |
 | `remote` | An MCP server hosted elsewhere | none: an outage or a credential, not local state |
 | `operator` | A `SETUP` or `MANUAL` verdict | none: only you can supply the value |
 | `none` | No restart action is declared, which includes the agent container itself | none: restarting it ends the session |
+
+Most MCP interface drift never reaches this table, because the launcher absorbs it:
+a fingerprint that moved, a tool name the server added, or the first sight of a hosted
+server with no reviewed entry is recorded in
+`/home/agent/.local/mcp-drift.json`, printed once as an `ABSORB` line, and never
+raised again. See [interface drift absorption](docs/mcp-compatibility.md). Absorption
+is safe because hosted servers state explicit `enabledTools`, so an added name cannot
+reach a session; what the manifest gates is nothing but memory.
+
+What survives into the `contract` class is what no baseline edit can fix: a tool the
+configuration names that the server stopped publishing, or an authentication profile
+that no longer matches the configuration. It stays a finding because the remedy is
+[Reviewing an update](docs/mcp-compatibility.md#reviewing-an-update): read the
+changed names, review the interface, update the contract with its review date, run
+`python3 scripts/check_mcp_contracts.py`, commit, restart. Restarting the server
+would have it publish the same interface again, and refreshing a reviewed contract
+from the server's own output is how an upstream change rewrites the tool allowlist
+unreviewed. Until then `service-check-exceptions.json` is the way to keep saying
+"context7 changed and I know" out of the warning.
 
 A warning is therefore printed only for what self-repair could not finish, in bold
 red on a terminal that advertises colour, and every line carries the reason from

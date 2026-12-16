@@ -304,6 +304,18 @@ Persistent paths declared by modules must survive upgrades, deselection, and
 module deletion. Never remove user data during workspace initialization.
 Module-specific operating instructions belong inside the module.
 
+Durable *host* state other than the workspace has exactly two homes, and which one a
+file belongs to is decided by who has to read it. Generated configuration, plans and
+credentials stay under `${HARNESS_ROOT}/.local/runtime/<instance>/` and die with the
+launch, because a stale one silently governs. Observation that a running container
+must keep across launches stays on the `harness-state` volume
+(`/home/agent/.local/...`) - the reviewed MCP manifest's absorbed interface drift
+(`mcp-drift.json`) is the standing example, because the checker inside the container
+is both the only writer and the only reader. Never move such state into the workspace,
+and never make it a second copy of a reviewed input: absorption records what one host
+has already seen and grants nothing, so the tracked manifest remains the only place a
+human approval is expressed.
+
 ## Dependency and release policy
 
 Fetch third-party applications and dependencies from official upstream sources;

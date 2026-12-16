@@ -28,7 +28,7 @@
       }
     },
     "context7": {
-      "reviewed_at": "2026-10-23",
+      "reviewed_at": "2026-12-16",
       "auth_profile": "anonymous",
       "catalog_names": [
         "query-docs",
@@ -36,14 +36,14 @@
       ],
       "tools": {
         "query-docs": {
-          "input_schema_sha256": "6de42261733299e7ae8815e320222feeb3a2e91e0f25f32728af5ad13b2452c1",
+          "input_schema_sha256": "9d668ddc4be1111f20554d4f0fb8848f268bfb2e2e4b57c36a984f0b157b5b4b",
           "output_schema_sha256": null,
-          "metadata_sha256": "ad006d3f5d2289dba34ff4632ccbbd21ca2df3f1ffdbe1a3e2423170113c0cff"
+          "metadata_sha256": "28fc359b2d083b2d955b6ef1b6ad8d9d0a99ab90d9b0ddc0aff102c7ec081aef"
         },
         "resolve-library-id": {
           "input_schema_sha256": "ff2f303df2072ada223b45bd44955411763b5b6513f9a680400872732fe976b6",
           "output_schema_sha256": null,
-          "metadata_sha256": "3762d96d656b665e53942b803b2a9e9fc4274b81c1342c5e7e6bc77d5d6457c9"
+          "metadata_sha256": "08a5984802a0316744c607dfb4cf0042f4da453679a4c4c7271c2ada6e831dd6"
         }
       }
     }

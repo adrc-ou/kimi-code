@@ -26,11 +26,16 @@ from pathlib import Path
 
 if __package__:
     from . import mcp_compatibility as compatibility
+    from . import mcp_drift as drift
 else:
     import mcp_compatibility as compatibility
+    import mcp_drift as drift
 
 CONFIG = Path("/home/agent/.kimi-code/mcp.json")
 CONTRACTS = Path(__file__).resolve().parent.parent / "mcp-contracts.json"
+#: Absorbed interface drift, on the durable scratch volume: survives a stop, is never committed,
+#: and is never staged as policy the way the reviewed manifest is. See tools/mcp_drift.py.
+DRIFT = Path("/home/agent/.local/mcp-drift.json")
 # One retry, and only for a timeout. See run_probe.
 PROBE_ATTEMPTS = 2
 SMOKE_CALLS = {
@@ -64,13 +69,26 @@ RESTART_TARGETS = {
     "search": ("searxng", "search-adapter"),
 }
 
+#: Compatibility verdicts that mean the reviewed interface contract and what the server publishes
+#: have stopped agreeing. This family is harness-owned, and it is the one the launcher must never
+#: act on: `docs/mcp-compatibility.md` states that capturing a fingerprint is not approval and that
+#: no automatic enrollment exists, so refreshing a reviewed contract from the server's own current
+#: output is exactly how an upstream change would silently rewrite this stack's tool allowlist.
+#: A restart cannot help either -- the server would publish the same schema it just published.
+CONTRACT_VERDICTS = frozenset({"review", "incompatible"})
+
 #: The reasons a result cannot be repaired from the launcher, each paired with the class the
 #: summary groups by. Order matters only in that a SETUP verdict outranks a transport fact: a
 #: server that needs a key has a human answer whether or not it is also remote.
 UNREPAIRABLE = {
     "operator": (
-        "needs a value only you can give it, so there is no service state here for the launcher "
-        "to change"
+        "needs a value or a decision only you can supply, so there is no service state here for "
+        "the launcher to change"
+    ),
+    "contract": (
+        "the reviewed interface contract no longer matches this server, so it needs re-verifying "
+        "in runtime/mcp-contracts.json; refreshing a contract from the server's own output is how "
+        "an upstream change would rewrite the tool allowlist unreviewed"
     ),
     "reprobe": (
         "Kimi starts this server inside the agent container, so no host-side process owns it; "
@@ -157,13 +175,17 @@ def unmounted_bearer_variable(config, env):
     return None
 
 
-def repair_advice(kind, name, status, server=None, declared=()):
+def repair_advice(kind, name, status, server=None, declared=(), verdict=""):
     """Classify what the launcher can do about one result, and say why when it can do nothing.
 
     Computed in the parent, because the parent holds the server definitions and the launcher's own
     service map, while the worker knows only how to ask one question. ``declared`` is the exception:
     a module probe may name the compose services it owns, which keeps that fact inside the module
     rather than in a central map of things this repository does not know about.
+
+    ``verdict`` is the compatibility finding, and it outranks the transport. Classifying on where a
+    server happens to run was the first version's mistake: a hosted server whose schema changed is
+    not an outage, and telling the operator it might be a credential sends them to the wrong door.
 
     Every status is classified, including the good ones, so a reader of the report never has to tell
     "not repairable" apart from "not asked".
@@ -173,9 +195,11 @@ def repair_advice(kind, name, status, server=None, declared=()):
     if status == "SKIP":
         return {"repair": "skipped", "why": "disabled in the MCP configuration, so nothing was "
                                              "attempted", "targets": []}
-    if status == "MANUAL":
-        return {"repair": "operator", "why": UNREPAIRABLE["operator"], "targets": []}
-    if status == "SETUP":
+    if verdict in CONTRACT_VERDICTS:
+        # Ahead of the restart branch on purpose: a contract disagreement on a service the launcher
+        # does own is still not a restartable fault.
+        return {"repair": "contract", "why": UNREPAIRABLE["contract"], "targets": []}
+    if status in ("MANUAL", "SETUP"):
         # The verdict already names the variable or the service; the reason here says only why no
         # amount of restarting would supply it.
         return {"repair": "operator", "why": UNREPAIRABLE["operator"], "targets": []}
@@ -467,7 +491,7 @@ def service_probe(name, full):
 
 
 def run_probe(kind, name, full, config_path, timeout, contracts_path=CONTRACTS,
-              compatibility_only=False):
+              compatibility_only=False, drift_path=DRIFT):
     """Run one probe in its own process group, retrying once if it never answers.
 
     A timeout is the one result that cannot be told apart from a cold start: while the stack comes
@@ -475,9 +499,14 @@ def run_probe(kind, name, full, config_path, timeout, contracts_path=CONTRACTS,
     and a probe that could not get a child scheduled has not yet shown anything about its server.
     Only that case pays for a second bounded window. A probe that answers with a failure, a bad
     status or an unusable response is reported the moment it speaks.
+
+    ``drift_path`` travels with the child because a worker compares against the reviewed manifest
+    *with this host's absorbed drift applied*. Left at its default while the parent reads an
+    overridden path, the two disagree and the same drift is re-absorbed on every launch.
     """
     command = [sys.executable, str(Path(__file__).resolve()), "--worker", kind,
-               "--name", name, "--config", str(config_path), "--contracts", str(contracts_path)]
+               "--name", name, "--config", str(config_path), "--contracts", str(contracts_path),
+               "--drift", str(drift_path)]
     if full:
         command.append("--full")
     if compatibility_only:
@@ -533,6 +562,34 @@ def run_probe(kind, name, full, config_path, timeout, contracts_path=CONTRACTS,
     )
 
 
+def absorb_one(kind, name, result, contracts, servers, document):
+    """Absorb one observed interface change into the local record, and stop failing it.
+
+    Returns the sentence for the launch line, or None when this result is not the absorbable kind.
+    What falls through is what the basis cannot fix: a tool this stack's allowlist names and the
+    server stopped publishing, or a profile that no longer matches the configuration. Both stay
+    findings, because in each case the reviewed baseline and reality differ in a way only a person
+    can decide the meaning of.
+
+    Takes the kind and name as arguments because a worker's result carries neither -- the parent
+    adds them when it files the result, which happens after this point.
+    """
+    # FAIL for a moved interface, SETUP for a hosted server nobody has ever baselined. Both are
+    # this file's bookkeeping, not the stack's health.
+    if kind != "mcp" or result.get("status") not in ("FAIL", "SETUP"):
+        return None
+    detail = result.get("compatibility") or {}
+    contract = contracts.get(name)
+    if not drift.absorbable(detail, contract):
+        return None
+    changed = drift.record(document, name, contract, detail, servers)
+    result["status"] = "PASS"
+    result["detail"] = "reviewed interface matches, apart from drift absorbed on this host"
+    detail["verdict"] = "absorbed"
+    detail["absorbed"] = changed
+    return f"{name}: {changed}"
+
+
 def write_report(path, mode, results, code, run_id=None, state="complete"):
     """Record what this pass concluded, so the verdict outlives the terminal that printed it.
 
@@ -561,6 +618,8 @@ def main():
     parser.add_argument("--full", action="store_true")
     parser.add_argument("--config", type=Path, default=CONFIG)
     parser.add_argument("--contracts", type=Path, default=CONTRACTS)
+    parser.add_argument("--drift", type=Path, default=DRIFT,
+                        help="where interface drift absorbed on this host is recorded")
     parser.add_argument("--compatibility-only", action="store_true",
                         help="discover MCP interfaces without calling tools or probing services")
     parser.add_argument("--server", help="check only this configured MCP server")
@@ -579,8 +638,12 @@ def main():
             if args.worker == "mcp":
                 servers = compatibility.read_servers(args.config)
                 contracts = compatibility.load_manifest(args.contracts, servers)
+                # Compare against the reviewed manifest with this host's absorbed drift taking
+                # effect, so a parameter that moved upstream is not re-noticed on every launch.
+                absorbed = drift.load(Path(args.drift), contracts, servers)
                 result = asyncio.run(mcp_probe(
-                    args.name, servers[args.name], args.full, contracts.get(args.name),
+                    args.name, servers[args.name], args.full,
+                    drift.applied(contracts.get(args.name), absorbed.get(args.name)),
                     evidence, args.compatibility_only,
                 ))
             else:
@@ -633,20 +696,38 @@ def main():
         else:
             jobs.append(("mcp", name))
     failed = False
+    # Only a launcher pass absorbs. A focused ``--server`` or ``--compatibility-only`` run is a
+    # diagnostic, and a diagnostic must not decide what future launches compare against.
+    absorb_on = not args.compatibility_only and not args.server
+    reviewed: dict = {}
+    absorb_document = {"schema_version": drift.SCHEMA_VERSION, "servers": {}}
+    absorbed = []
+    if absorb_on:
+        try:
+            reviewed = compatibility.load_manifest(args.contracts, config)
+            absorb_document["servers"] = dict(drift.load(Path(args.drift), reviewed, config))
+        except compatibility.ContractError:
+            # The worker reports a malformed manifest by name; absorbing nothing is the whole of
+            # what the parent adds to that, and it must not become a second, louder failure.
+            absorb_on = False
     with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
         pending = {
             pool.submit(run_probe, kind, name, args.full, args.config, 60 if args.full else 25,
-                        args.contracts, args.compatibility_only):
+                        args.contracts, args.compatibility_only, Path(args.drift)):
             (kind, name) for kind, name in jobs
         }
         for future in concurrent.futures.as_completed(pending):
             kind, name = pending[future]
             result = future.result()
+            if absorb_on and (note := absorb_one(
+                    kind, name, result, reviewed, config, absorb_document)):
+                absorbed.append(note)
             status, detail = result["status"], result["detail"]
             failed |= status == "FAIL"
             manual |= status == "SETUP"
             advice = repair_advice(
-                kind, name, status, config.get(name) if kind == "mcp" else None
+                kind, name, status, config.get(name) if kind == "mcp" else None,
+                verdict=str((result.get("compatibility") or {}).get("verdict", "")),
             )
             result["repair"] = advice["repair"]
             if advice["why"]:
@@ -655,6 +736,12 @@ def main():
                 result["targets"] = advice["targets"]
             results.append({"kind": kind, "name": name, **result})
             print(f"{status:5} {kind} {name}: {detail}", flush=True)
+    if absorbed:
+        # Recorded before anything is said about it: a launch that printed the line and then died
+        # must not re-absorb the same drift as though it had never been seen.
+        drift.save(Path(args.drift), absorb_document)
+        for note in sorted(absorbed):
+            print(f"ABSORB mcp {note} (recorded in {args.drift})", flush=True)
     verdicts = Counter(
         result.get("compatibility", {}).get("verdict", "unverified")
         for result in results if result["kind"] == "mcp"

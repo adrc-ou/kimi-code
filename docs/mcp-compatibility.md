@@ -41,10 +41,23 @@ convention. Unsupported fields, duplicate catalog names, invalid fingerprints,
 authentication-profile mismatches and incomplete selection coverage are rejected.
 
 `enabledTools` and `disabledTools` remain the tool-selection policy. Contracts
-grant no permissions. With no explicit allowlist, every effective catalog tool
-needs a fingerprint; changes to that exposed set require review. Local pinned
-stdio servers retain discovery and existing functional checks; absent contracts
-are reported as `not_enrolled`. Disabled and unsupported OAuth connections remain
+grant no permissions, which is what makes automatic drift absorption safe rather
+than merely quiet: what an agent can call is decided here, and a manifest edit can
+neither add nor remove a tool. **Every hosted server therefore states an explicit
+allowlist** — `runtime/mcp.json` pins DeepWiki's three tools and Context7's two —
+because with no allowlist every published tool is mounted, and absorbing a catalog
+change would then be absorbing a change in capability.
+
+Absorbed without a human: a schema or description fingerprint that moved, and tool
+names the server added. Refused, and still reported: an authentication profile that
+no longer matches the configuration (this repository's own inconsistency), a tool the
+allowlist names that the server stopped publishing (an unmet dependency, which no
+baseline edit fixes), and a reviewed tool vanishing from an absorption record — a
+record the loader would reject is worse than no record, because the launch passes and
+the next one fails again.
+
+Local pinned stdio servers retain discovery and existing functional checks; absent
+contracts are reported as `not_enrolled`. Disabled and unsupported OAuth connections remain
 `SKIP` and `MANUAL`.
 
 The initial hosted contracts cover DeepWiki, Context7 and ComfyUI's Hugging Face
@@ -117,13 +130,39 @@ a private `state: pending` report; it also invalidates the previous launch's
 verdict before configuration/build. A completed report is accepted only if both
 its run identifier and pass mode match. A worker/copy failure leaves a pending
 report, not an inherited PASS. The full pass replaces the quick report with a
-fresh comparison against the same staged reviewed baseline. Reports never become
-future approval baselines.
+fresh comparison against the same staged reviewed baseline.
+
+**A report never becomes a reviewed baseline, but it can become a local one.** The
+tracked manifest changes only when a person changes it. What a launch absorbs on its
+own is anything the server *publishes*: a schema or description fingerprint that
+moved, a tool name that appeared, or the first sight of a hosted server that has no
+reviewed entry yet. That is recorded in `/home/agent/.local/mcp-drift.json` on the
+durable scratch volume, printed once as an `ABSORB` line, and every later comparison
+runs against the observed snapshot -- so an upstream change costs one line on the
+launch that noticed it instead of a hand re-baseline, forever after.
+
+It grants nothing, and that is the whole justification: `selected_names` reads the
+server configuration, never the manifest. Absorption is safe precisely because every
+hosted server states an explicit `enabledTools`, so a name upstream adds is a name
+that cannot reach a session.
+
+Each entry is anchored to the digestEach entry is anchored to the digest of the reviewed entry it was absorbed against.
+Re-baseline or otherwise edit the manifest and the anchor stops matching, the
+absorption stops applying, and the human review wins again rather than being
+outvoted by an observation made weeks earlier. A record that cannot be read, is
+symlinked, exceeds its size limit, or disagrees with the current catalog is dropped
+rather than honoured: the cost of dropping is noticing a known drift once more, and
+the cost of honouring a wrong entry is never noticing a real one.
+
+Anything wider than fingerprints stays a finding a person has to read: a tool name
+appearing or disappearing, an authentication profile moving, or a hosted server with
+no reviewed contract at all.
 
 The container report lives in tmpfs. The launcher copies its redacted result to
 `${HARNESS_ROOT}/.local/runtime/<instance>/service-check.json` atomically at mode
 0600. This latest verdict intentionally survives shutdown. No compatibility state
-is written into the workspace and no raw catalog history accumulates.
+is written into the workspace, and no raw catalog history accumulates: the drift
+record holds one current entry per server, replaced in place.
 
 To inspect a server without functional calls, open `./shell.sh` and run:
 
@@ -142,16 +181,22 @@ protected staged files.
 
 ## Reviewing an update
 
+Fingerprint drift under an unchanged catalog no longer needs anyone: the launcher
+absorbs it and says so once. What follows is the part that still requires a person,
+which is every change that alters *which* interfaces exist or under what identity.
+
 1. Read the missing/added names or changed tool and its observed fingerprints.
    Distinguish interface change from incomplete discovery or missing credentials.
 2. Review upstream documentation and the current interface. Update source tool
    selection, the owner's contract and any affected smoke recipe together. Review
    is required even when a new name resembles an old one; no automatic aliasing or
-   first-launch enrollment exists.
+   first-launch enrollment exists, and absorption never covers a name that appeared
+   or disappeared.
 3. Use the focused report as candidate fingerprint data, add the review date,
    and run `python3 scripts/check_mcp_contracts.py` plus relevant tests. Run an
    explicit public/read-only functional check for a changed recipe. Capturing a
-   fingerprint alone is not approval.
+   fingerprint alone is not approval of a *reviewed* baseline: absorption is local
+   state on one host, and the tracked manifest is what says this repository looked.
 4. Review, commit and deploy through the normal external workflow. Stop and start
    from the updated launcher clone. Neither source edits nor diagnostic reports
    mutate a running session.
