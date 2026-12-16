@@ -165,10 +165,6 @@ class RenderCount:
     def total(self) -> int:
         return self.full + self.partial
 
-    def as_dict(self) -> dict[str, int]:
-        return {"full": self.full, "partial": self.partial, "skipped": self.skipped}
-
-
 class Loop:
     """A message pump with one painting side effect.
 
@@ -281,10 +277,6 @@ LAYOUT_MESSAGES = (Resized, ThemeChanged, ModeChanged, AlarmRaised, AlarmResolve
 PAINT_MESSAGES = (StatsUpdated, ServiceChanged, ModuleStatus)
 
 
-def declared_layout() -> tuple[str, ...]:
-    return tuple(m.__name__ for m in LAYOUT_MESSAGES)
-
-
 def all_messages() -> Iterable[type[Message]]:
     return (*LAYOUT_MESSAGES, *PAINT_MESSAGES)
 
@@ -296,6 +288,6 @@ def check_reach_table() -> list[str]:
         instance = kind()
         expected = "layout" if kind in LAYOUT_MESSAGES else "paint"
         if instance.affects != expected:
-            problems.append(f"{kind.__name__} declares {instance.affects!r}, " 
+            problems.append(f"{kind.__name__} declares {instance.affects!r}, "
                             f"the table says {expected!r}")
     return problems

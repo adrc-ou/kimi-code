@@ -4,15 +4,12 @@ These are the only colour literals in the engine. A module below `ui.chroma` may
 widget may not, because a widget that says `#4c9aff` cannot be rethemeed, cannot be checked, and
 can only be eyeballed (M11).
 
-Held as a flat set of names rather than a table on purpose, for this step only: step 3 puts the
-system and component tiers above these and moves the legibility guarantees now scattered through
-the painters into the contract of one resolve function.
+Held as a flat set of names rather than a table on purpose: `theme.REFERENCE` is the one place that
+collects them into the system and component tiers, and a value that no tier needs stays here rather
+than becoming a field of an object that has to be kept in step with it.
 """
 
 from __future__ import annotations
-
-FONT_STACK = ('"Hack Nerd Font Mono", "Hack Nerd Font", "SFMono-Regular", monospace')
-
 
 # ---------------------------------------------------------------- palette ----
 VOID = "#04060a"        # outside the cards
@@ -24,11 +21,8 @@ S1 = "#1a2233"          # card surface
 S2 = "#243049"          # title strip: an accent tab, not a level
 
 
-S3 = "#101724"          # the meter track: a shallow well. At #0e131c the empty part of
-
-
-                        # five stacked tracks out-voiced the fills that were the point
-RING = "#2c374e"
+S3 = "#101724"          # the meter track: a shallow well. At #0e131c the empty part of five
+                        # stacked tracks out-voiced the fills that were the point
 
 
 GRID = "#4a5a7c"        # baseline: brighter than an interior rule, dimmer than data
@@ -95,11 +89,6 @@ PAPER = "#dfe7f5"
 #: The coolest end of the pressure ramp. It was spelled out twice -- once inside
 #: `pressure`, once inside the theme -- which is two values waiting to disagree.
 ROOMY = "#4ec9a0"
-
-#: bottom-anchored fractions of a cell, used for the top row of an area chart
-EIGHTH = {1: "\u2581", 2: "\u2582", 3: "\u2583", 4: "\u2584",
-          5: "\u2585", 6: "\u2586", 7: "\u2587"}
-
 
 SURFACES = frozenset()   # extra surface colours, if a theme adds any
 

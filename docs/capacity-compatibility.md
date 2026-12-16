@@ -71,7 +71,11 @@ status code can reach: a progress lease measured on generated content rather tha
 bytes on the wire, and a dispatch attempt bound. Both default to zero, which
 preserves the previous unbounded behaviour, because no measurement of worst-case
 native-context prefill on the affected host exists yet; they are armed from native
-evidence, not from a guess.
+evidence, not from a guess. The two knobs and the latch count are transported by
+`compose.yaml` and named (commented, at their defaults) in `.env.example` as
+`MODEL_PROXY_LOCAL_PROGRESS_LEASE_SECONDS`, `MODEL_PROXY_LOCAL_DISPATCH_ATTEMPTS`
+and `MODEL_PROXY_LOCAL_HANG_OBSERVATIONS`, so arming them is an `.env` edit and a
+restart rather than a code change.
 
 Engine metadata is bounded by one shared `LOCAL_METADATA_BYTES` in
 `proxy/local_engine_contract.py`, at 1 MiB. `/props` embeds the model's

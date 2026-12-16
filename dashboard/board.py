@@ -22,20 +22,20 @@ import sys
 import time
 from dataclasses import dataclass
 
-# Transitional, and deleted when step 1 finishes. The colour and character truth this board
-# paints with now lives in ``tools/ui``, and this tree is entered by running ``app.py`` from
-# its own directory, so ``tools/`` has to be on the path before ``canvas`` is imported --
-# `canvas` reaching for `ui.chroma` is what would otherwise fail. The alternative was
-# repeating a PYTHONPATH line in each of the three wrappers and the two test modules, which
-# is four places that can disagree about one fact (M2).
+# The colour, character and drawing truth this board paints with lives in ``tools/ui``, and this
+# tree is entered by running ``app.py`` from its own directory, so ``tools/`` has to be on the path
+# before any ``ui`` layer is imported -- `ui.grid.canvas` reaching for `ui.chroma` is what would
+# otherwise fail. The alternative was repeating a PYTHONPATH line in each of the three wrappers and
+# every test module that imports the board, which is many places that can disagree about one fact
+# (M2).
 _TOOLS = str(pathlib.Path(__file__).resolve().parents[1] / "tools")
 if _TOOLS not in sys.path:
     sys.path.insert(0, _TOOLS)
 
 
-# Colour and character truth now lives in ui.chroma and ui.glyph; the drawing primitives still live
-# in canvas, which step 1 empties. Names are imported explicitly rather than by star, so a reader
-# can tell which layer a figure comes from (M2, M11).
+# Colour and character truth lives in ui.chroma and ui.glyph, and the canvas primitive in
+# ui.grid.canvas. Names are imported explicitly rather than by star, so a reader can tell which
+# layer a figure comes from (M2, M11).
 from ui import units  # noqa: E402
 from ui.app.registry import CardDef, build  # noqa: E402
 from ui.chroma.math import budget_ink, mix, pressure  # noqa: E402
@@ -431,8 +431,6 @@ _CORE_CARDS = (
             weight=0.62, min_w=24, min_h=6, tier=2, band=2, accent=GRN),
 )
 
-CARDS = {c.id: {"w": c.weight, "min_w": c.min_w, "min_h": c.min_h, "tier": c.tier}
-         for c in _CORE_CARDS}
 # problems share a band with the work that caused them, so a short terminal
 # never clips the alarms card down to a single line
 BANDS = [["capacity", "throughput"], ["requests", "lanes", "alarms"],

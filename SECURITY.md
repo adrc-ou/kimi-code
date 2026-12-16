@@ -156,9 +156,11 @@ The token is never given to a browser. A client already holding it exchanges it
 for one single-use grant; the grant reaches the page in a URL fragment, which a
 browser transmits to no one, logs nowhere, and repeats in no `Referer`; and that
 page redeems the grant for an HttpOnly, SameSite=Strict session cookie before
-rewriting its own address. Grants are valid once and for 60 seconds. Sessions are
-bounded in number (8 by default), bound to the host that minted them, and live 12
-hours unless the launcher sets another `--session-ttl`. Every forwarded path still
+rewriting its own address. Grants are valid once, and for `COMFYUI_BRIDGE_GRANT_TTL`
+seconds (60 by default); sessions are bounded in number
+(`COMFYUI_BRIDGE_MAX_SESSIONS`, 8 by default), bound to the host that minted them, and
+live `COMFYUI_BRIDGE_SESSION_TTL` seconds -- 12 hours unless the launcher passes
+another value. Every forwarded path still
 authenticates; only the form of proof a browser can carry has changed.
 
 Reachability is not widened either. The sandbox origin is a plaintext listener on
@@ -181,8 +183,10 @@ All container bases use immutable digests. Application source uses immutable
 commits or verified release checksums. Python and npm dependencies use checked-in
 locks, and CI verifies the lock metadata. Run `scripts/generate_sbom.sh` for each
 image you ship and review the Grype result; the `security` CI job currently does this for the
-two Python service images, which are the only images it tags - `build-agent` verifies that the
-agent image builds on both platforms and leaves it untagged, so scanning it is a manual step.
+two Python service images, which are the only images that job builds. `build-agent` does build
+the agent image for both platforms and does tag it `adrc-kimi-agent:ci`, but it loads only the
+runner's own architecture into the local Docker daemon and no scan step names it, so scanning the
+agent image remains a manual step.
 
 Before pushing a change to a base digest, a dependency pin, or the exception file, run
 `python3 scripts/check_vulnerabilities.py`. It reproduces that gate's decision without Docker:
@@ -203,7 +207,11 @@ says so and fails rather than reporting a clean run it did not perform.
 `vulnerability-exceptions.json` carries all five of `package`, `vulnerability`,
 `owner`, `reason`, and `expires`, and fails when `expires` is earlier than today.
 The boundary is inclusive: an exception dated today is still valid today and fails
-tomorrow, so renew or remove it before the expiry date, not on it. The same file is
+tomorrow, so renew or remove it before the expiry date, not on it. The same script
+also requires each digest in `dependencies.lock.json`'s `images` block to be the
+digest a Dockerfile, compose file, or script in this repository actually pulls that
+image at, in both directions, so a base raised in a Dockerfile cannot leave the lock
+recording the index it replaced. The same file is
 what `scripts/generate_sbom.sh` feeds to Grype as its ignore list, so an entry is
 the only way a finding stops failing the `security` job - and because the gate
 reads it, an accepted risk expires on schedule rather than lasting until someone

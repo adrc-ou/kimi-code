@@ -392,16 +392,6 @@ class MlxLmAdapter:
             },
         )
 
-    def diagnostics(self, model: Mapping[str, Any], engine: Mapping[str, Any]) -> Mapping[str, Any]:
-        """No offline estimator exists for this engine.
-
-        The adapter says so rather than inventing one. ``llama-fit-params`` knows GGML's allocator
-        and nothing else; a projected number from it would be a llama.cpp estimate about an MLX
-        process, which is the kind of figure that turns into an admission gate by accident.
-        """
-        return {"projection_engine": None}
-
-
 def _worker_path() -> Path:
     return Path(__file__).resolve().parent / "mlx_worker.py"
 

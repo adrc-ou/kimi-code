@@ -610,17 +610,6 @@ class Frontend:
         }
         return document
 
-    def refresh_status(self) -> dict[str, Any]:
-        try:
-            message = self.channel.call("status")
-        except WorkerGone:
-            return self.snapshot()
-        status = message.get("status")
-        if isinstance(status, dict):
-            self.publish_status(status)
-        return self.snapshot()
-
-
 def make_handler(frontend: Frontend) -> type[BaseHTTPRequestHandler]:
     """Build the request handler bound to one frontend.
 

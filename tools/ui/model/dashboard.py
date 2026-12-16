@@ -21,7 +21,7 @@ substitute for it.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from typing import Any
 
 
@@ -331,11 +331,7 @@ def empty() -> DashboardModel:
     different claim from "idle", which is why `services` is empty rather than optimistically
     healthy.
     """
-    return DashboardModel(pool=PoolFacts(budget=0, reserved=0), lanes={}, )
-
-
-def is_sequence(value: Any) -> bool:
-    return isinstance(value, Sequence) and not isinstance(value, (str, bytes))
+    return DashboardModel(pool=PoolFacts(budget=0, reserved=0), lanes={})
 
 
 def merge_services(

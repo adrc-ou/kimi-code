@@ -132,10 +132,6 @@ class Recording:
     def with_name(self, name: str) -> list[tuple[str, tuple, dict]]:
         return [entry for entry in self.calls if entry[0] == name]
 
-    def kwargs_of(self, name: str) -> list[dict]:
-        return [entry[2] for entry in self.calls if entry[0] == name]
-
-
 class FakeArray:
     """Just enough of ``mx.array`` to expose the shape error the real API would raise.
 
@@ -176,9 +172,6 @@ class FakeCache:
 
     def update(self, *args: Any, **kwargs: Any) -> None:
         self.offset += 1
-
-    def makes_empty(self) -> FakeCache:
-        return FakeCache(self.kind)
 
     def __repr__(self) -> str:  # pragma: no cover - diagnostics only
         return f"FakeCache({self.kind}, offset={self.offset})"

@@ -329,10 +329,6 @@ class StreamEvidence:
     #: True when bytes arrived that could not be framed into an event at all.
     saw_framing_failure: bool = False
 
-    def damage_observed(self) -> bool:
-        return implies_engine_damage(classify(self))
-
-
 #: ------------------------------------------------------------------ plan schema
 #:
 #: The version stamp on the document ``tools/policy.py`` resolves and every engine reader checks

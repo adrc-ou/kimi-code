@@ -6,7 +6,8 @@
     "golang:1.27-bookworm": "sha256:648f440f42a0958804efb24df176f806f9d353b41f1c0627f666428e40310f6b",
     "node:22-bookworm-slim": "sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5",
     "python:3.12-slim-bookworm": "sha256:782412e85d0f0984994c290652577d4018aff08145c85b262bb63dc0c7522254",
-    "python:3.14-alpine": "sha256:f6a589d43c42b9e7f7dc67a12d37132491f362859a5d750607710cc56da3bc72",
+    "python:3.14-alpine": "sha256:f7fe79c2ed17558835aaeeaa1a5236a14834ce5341bd1ef89d93646b9feaa7b3",
+    "docker.io/searxng/searxng:2026.9.10-931fd9787": "sha256:2fb0fa85096fe6df5c3ab98ecb4d6e0ee2ef66b8fb96ce6fce0f75b51c4bd90a",
     "anchore/syft:v1.33.0": "sha256:f94e5d9fce1f2278491a8e3a63bd5f6ddb81fdfdbb8bf7a1637565c1d5344357",
     "anchore/grype:v0.99.1": "sha256:aeaded256cc61f162774b1c0e19f44e1787d0ae7cdc8e8917e9ea2528375090e"
   },
@@ -33,8 +34,8 @@
     "proxy/requirements.lock": "sha256:ff68465d8a19c4c51f175d37212deb495e78f8e14e6c85d48edc35fce56c022d",
     "container/package-lock.json": "sha256:7488f388ed9b9ba3e57a177c493fce73ef735fbb0b1b030a03efb82a8cbd1a8f",
     "container/serena.lock": "sha256:cb1f3d408c0a91f34c8b3701cba1e789312f91e8f72880b42bf5dd1d197e1001",
-    "proxy/Dockerfile": "sha256:1b1be340ddccdff9b616dd3ebb180405e181658b13eda2f3d637f06a328e0d23",
-    "search-adapter/Dockerfile": "sha256:d3550f05812b2bab899a4c357f42b92e13cec794a5f7e032742ec8dfdbc874ee",
+    "proxy/Dockerfile": "sha256:de71251d99d671f250b83f578ba16a67f03d42096280a5679a0a7253fb16f3bf",
+    "search-adapter/Dockerfile": "sha256:1b8deea3f6f6a90dfc0f4d25b8c0c86108fcc3acb45d61e0d7810205d46ebc5e",
     "providers/local_mps/requirements-mlx.lock": "sha256:e10be444ae8444c729989e952de278bc0c411c755cea51ffefc547c29aa9e218",
     "providers/local_mps/requirements-mlx.in": "sha256:f9a648b373798cc4e874494964ac1423b1ec70171b050e5b4cbed0e0fd89b530"
   }

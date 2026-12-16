@@ -1,4 +1,4 @@
-"""Meters: a track, a pressure fill, a bloom head, and a right-aligned reading.
+"""Meters: a track, a pressure fill, a saturated head cell, and a right-aligned reading.
 
 The reading is the first thing dropped when width runs out, because a value painted across its own
 label is worse than no value and a two-cell bar says nothing anyway. The groove exists to show
@@ -9,13 +9,14 @@ capacity rather than mere length -- a filled run against an empty track is the d
 from __future__ import annotations
 
 from ui.chroma.math import alpha, mix, pressure
-from ui.chroma.tokens import DIM, METER_BODY, PAPER, S1, S3, TXT
+from ui.chroma.theme import THEME
+from ui.chroma.tokens import DIM, PAPER, S1, S3, TXT
 from ui.glyph.width import run_width
 
 
 def meter(cv, x, y, w, label, value, limit, *, track_x=None, track_end=None,
           text=None, bare=False, bg=S1, groove=None, wash=None):
-    """Track + pressure fill + bloom head + right-aligned reading.
+    """Track + pressure fill + saturated head cell + right-aligned reading.
 
     The reading is the first thing to go: a value painted across its own label is
     worse than no value, and a bar two cells wide says nothing anyway.
@@ -40,7 +41,7 @@ def meter(cv, x, y, w, label, value, limit, *, track_x=None, track_end=None,
     # body= overrides the wash's hue while the head keeps the pressure hue: a table
     # of five stacked bars tinted by pressure is one field of brown mud, whereas a
     # blue amount with an amber tip says how full and how close in one glance.
-    fill_col = alpha(wash or col, bg, METER_BODY)
+    fill_col = alpha(wash or col, bg, THEME.strength["meter_body"])
     # A groove belongs to a gauge, where the empty track is the spare capacity and
     # the row is alone. Stack five of them in a table and the tracks form one dark
     # block that the fills disappear into, so a table row carries only its extent.

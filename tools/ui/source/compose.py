@@ -28,11 +28,6 @@ from typing import Any
 from ui.model.dashboard import ServiceFacts
 from ui.source.base import Reading, Source
 
-#: `compose ps` states, normalised. Anything unmapped becomes `unknown` rather than `ok`, because a
-#: state this file has not seen is a state the operator should not be reassured about.
-STATE_OK = {"running", "restarting", "created"}
-STATE_FAILED = {"exited", "dead", "paused"}
-
 
 class ComposeSource(Source):
     """Asks the compose project what it has running."""
@@ -140,6 +135,11 @@ def _records(text: str) -> list[Any]:
 
 
 def _facts(row: dict[str, Any], service: str, one_shot: bool) -> ServiceFacts:
+    """Normalise one `compose ps` record into a service fact.
+
+    Anything this function has not seen becomes `unknown` rather than `ok`, because a state the
+    board does not recognise is a state the operator should not be reassured about.
+    """
     state = str(row.get("State") or "").lower()
     health = str(row.get("Health") or "").lower()
     status = str(row.get("Status") or "")

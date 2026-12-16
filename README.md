@@ -867,26 +867,41 @@ generated for that session.
 
 Install the test prerequisites first. `aiohttp` is what the proxy module imports, and
 `proxy/requirements.in` is the file that pins its version, so install from there rather
-than repeating a number that will go stale. Without it the policy-enforcement suite
-reports a skip instead of running — a green `OK` that has not checked a single rate,
-reservation, retry, or route assertion:
+than repeating a number that will go stale. `PyYAML` is a second, separate requirement:
+`tests/test_ci_workflow.py` and `tests/test_isolated_python_modules.py` import it directly to
+read the workflow and the reviewed MCP manifest, and neither of them touches the proxy, so
+installing only the proxy's pins leaves those two files failing at import. The `static` job
+carries its own pinned copy of both, and
+`tests/test_ci_workflow.py::TestDependencyCoverage` is what keeps that install line covering
+every non-stdlib import the suites make.
 
 ```bash
-python3 -m pip install -r proxy/requirements.in
+python3 -m pip install -r proxy/requirements.in PyYAML
 ```
 
-If your `TMPDIR` sits on a `noexec` filesystem (a tmpfs `/tmp` usually is), the launcher
-tests skip for the same reason; point `TMPDIR` at an executable directory to run them.
+A missing prerequisite is loud rather than green, but only partly: `tests/test_model_proxy.py`
+raises `SkipTest` at import when the proxy cannot be imported, so discovery records a skip and
+the rate, reservation, retry and route assertions silently thin out — while
+`tests/test_local_proxy.py` and `tests/test_proxy_recovery.py` import `aiohttp` at their top
+level and fail outright. Judge a dependency gap by `python3 -m unittest discover -s tests`,
+not by naming one module: a module-level `SkipTest` raised that way surfaces as a traceback
+and a nonzero exit rather than as a reported skip.
+
+If your `TMPDIR` sits on a `noexec` filesystem (a tmpfs `/tmp` usually is), 28 of the 45
+launcher tests skip for a different reason — their stub scripts cannot be executed there — so
+point `TMPDIR` at an executable directory to run them.
 
 Static and unit tests:
 
 ```bash
 python3 -m unittest discover -s tests -p 'test_*.py'
-python3 -m compileall -q proxy scripts search-adapter tests tools modules
+python3 -m compileall -q proxy scripts search-adapter dashboard tests tools modules container
 git ls-files '*.sh' -z | xargs -0 -n1 bash -n
 git ls-files '*.sh' -z | xargs -0 shellcheck
 ruff check .
 python3 scripts/check_locks.py
+python3 scripts/check_mcp_contracts.py
+python3 tools/capture_local_inference_references.py --check
 npm ci --ignore-scripts --prefix container
 ```
 

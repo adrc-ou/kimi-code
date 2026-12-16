@@ -1,12 +1,16 @@
 # Pin the release's multi-platform index so the build target selects a native CPU image.
-# This index is python:3.14.10-alpine. The pin before it was a 3.14.8-era index that carried
-# CVE-2026-115557 (Critical, the ssl module's compromised-certificate denylist) and CVE-2026-107891
-# (High, musl regcomp integer overflow) - neither of which any amount of scanning the floating
-# `3.14-alpine` tag would have shown, because the tag had moved ahead of the pin weeks earlier.
+# This index is python:3.14.11-alpine, the first 3.14 build without CVE-2026-119170 (High, and a
+# CPython regression rather than an old hole: it reaches only OpenSSL in FIPS mode, which this image
+# does not ship). The pin before it was the 3.14.10-era index that carried that finding, and before
+# that a 3.14.8-era index carrying CVE-2026-115557 (Critical, the ssl module's compromised-certificate
+# denylist) and CVE-2026-107891 (High, musl regcomp integer overflow) - none of which any amount of
+# scanning the floating `3.14-alpine` tag would have shown, because the tag had moved ahead of the
+# pin weeks earlier.
 # So scan the digest, never the tag: `python3 scripts/check_vulnerabilities.py` reads the digests
-# out of these files and gates on them. Raise deliberately, and re-scan the new digest in the same
-# change; `3.14.11` on 2026-12-01 will be the next reason to.
-FROM python:3.14-alpine@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67
+# out of these files and gates on them, and `scripts/check_locks.py` requires the digest recorded in
+# dependencies.lock.json to be the one named here. Raise deliberately, and re-scan the new digest in
+# the same change.
+FROM python:3.14-alpine@sha256:f7fe79c2ed17558835aaeeaa1a5236a14834ce5341bd1ef89d93646b9feaa7b3
 
 # The base digest freezes Alpine 3.24's installed package set at the moment that image was built,
 # and the zlib inside it (1.3.2-r1) carries CVE-2026-4738, fixed upstream in 1.4-r0. Naming a

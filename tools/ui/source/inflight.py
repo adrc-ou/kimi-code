@@ -82,12 +82,6 @@ class InFlightTable:
     def known(self) -> bool:
         return not self.unusable
 
-    def longest_age(self, at: float | None = None) -> float:
-        """The oldest row's age, or zero when there is no row to age."""
-        instant = now() if at is None else at
-        return max((row.age(instant) for row in self.rows), default=0.0)
-
-
 def parse_row(row: Any) -> tuple[InFlight | None, tuple[str, ...]]:
     """One row, and the required names it did not carry.
 

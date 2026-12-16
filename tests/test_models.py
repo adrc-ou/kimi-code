@@ -18,7 +18,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tools import local_llm, models
+from tools import local_llm, models, policy
 from tools.tui import flow
 from tools.tui.app import Result, View
 from tools.tui.input import FieldStep
@@ -755,6 +755,23 @@ class WindowTests(unittest.TestCase):
         # Both rows name their own trade, since the screen offers them as peers and not as a
         # model plus a footnote.
         self.assertEqual(labels["roomy"], "Roomy Model - Medium (concurrent)")
+
+    def test_the_picker_names_the_lanes_the_plan_vocabulary_uses(self):
+        """The picker's two lane phrases and `policy.LANE_DISPLAY` must say the same thing.
+
+        `LANE_DISPLAY` is the vocabulary the plan's display names and the generated envelope are
+        written from, and `lane_rows()` spells the same phrases again for the screen -- with the
+        long row also splicing the declared window inside the parentheses, so the two are not one
+        expression that could simply be shared. That is why agreement is asserted here rather than
+        refactored away: a rewording on one side has to be refused in a test rather than noticed
+        on the operator's screen, where a lane that changes its name mid-flow reads as a different
+        choice.
+        """
+        flat = [{"id": "one", "label": "One Model", "provider": "acme",
+                 "lanes": ["primary", "long"]}]
+        rows = {row["id"]: row for row in models.lane_rows(flat, "primary")}
+        self.assertEqual(rows["one"]["lane_label"], policy.LANE_DISPLAY["primary"])
+        self.assertEqual(rows["one@long"]["lane_label"], policy.LANE_DISPLAY["long"])
 
     def test_a_lane_table_without_sizes_still_offers_the_row(self):
         # The shape the other classes in this file use: a long lane is named but not measured, so

@@ -206,6 +206,26 @@ class PresentationIsRefused(unittest.TestCase):
                             "actions": [{"id": "wipe", "label": "Wipe"}]})
         self.assertIn("confirm", str(caught.exception))
 
+    def test_an_action_beside_the_card_is_refused_too(self):
+        """The same rule at the placement the contract actually specifies.
+
+        `dashboard.actions` -- not `dashboard.card.actions` -- is what `read_declaration` registers
+        and what `modules/comfyui/module.json` declares, so a guard that only looked inside `card`
+        would pass every real manifest while this file's own fixture stayed green.
+        """
+        path = _write_module(self.tmp, "loud",
+                             {"card": {"card_title": "X"},
+                              "actions": [{"id": "wipe", "label": "Wipe"}]})
+        with self.assertRaises(ModuleSurfaceError) as caught:
+            read_declaration(path / "module.json")
+        self.assertIn("wipe", str(caught.exception))
+
+    def test_the_shipped_module_declares_its_actions_where_they_are_checked(self):
+        """The real manifest is an input to this guard, not just the fixtures."""
+        declared = read_declaration(ROOT / "modules" / "comfyui" / "module.json")
+        self.assertTrue(declared["actions"], "the shipped module declares no action to guard")
+        self.assertTrue(all("confirm" in action for action in declared["actions"]))
+
     def test_a_row_with_no_columns_is_refused(self):
         with self.assertRaises(ModuleSurfaceError):
             self._declared({"card_title": "X", "rows": [{"ink": "detail", "columns": []}]})

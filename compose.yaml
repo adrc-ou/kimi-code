@@ -94,6 +94,18 @@ services:
       # 0 is the knob's own spelling of "no wall clock", which is the default: a client request
       # ends when it completes, when its stream stalls, or when the user cancels it in the UI.
       MODEL_PROXY_MAX_REQUEST_SECONDS: "${MODEL_PROXY_MAX_REQUEST_SECONDS:-0}"
+      # A local generation is bounded by progress rather than by the clock: a native-context
+      # prefill on deliberately oversubscribed unified memory is slow while healthy, and a
+      # wall-clock cap would kill exactly that case. These are the shape of the bound instead --
+      # a lease measured on generated content, a dispatch ceiling for the hang that never produces
+      # a first header, and how many such observations latch an engine. The first two default to 0
+      # (unbounded) because no measurement on the affected host has selected a real number yet;
+      # arming them is a native-evidence decision recorded in docs/capacity-compatibility.md. They
+      # are named here so that decision can reach a running stack at all: with no pass-through the
+      # container cannot see the variable, and "armed from evidence" would have no path.
+      MODEL_PROXY_LOCAL_PROGRESS_LEASE_SECONDS: "${MODEL_PROXY_LOCAL_PROGRESS_LEASE_SECONDS:-0}"
+      MODEL_PROXY_LOCAL_DISPATCH_ATTEMPTS: "${MODEL_PROXY_LOCAL_DISPATCH_ATTEMPTS:-0}"
+      MODEL_PROXY_LOCAL_HANG_OBSERVATIONS: "${MODEL_PROXY_LOCAL_HANG_OBSERVATIONS:-3}"
       # A latched refusal re-asks the provider once per interval, doubling to the ceiling, so a
       # refusal that was wrong or has since healed cannot strand a session. 0 keeps a latch
       # terminal, which is what only a changed request, credential, plan, or restart can clear.

@@ -1,9 +1,9 @@
 """The card registry: what the board can show, declared rather than hard-coded.
 
 The harness's module contract already says a module needs "no central registry or core edit" to
-exist
-(`docs/modules.md`), and the interface has not honoured that: `d_module` is ComfyUI written in code,
-so a second module means editing core. This is the seam that fixes it -- a module contributes a
+exist (`docs/modules.md`), and the interface did not honour that: `d_module` was ComfyUI written in
+code, so a second module meant editing core. This is the seam that fixed it -- a module
+contributes a
 `CardDef` and the core draws whatever was declared, which is the same shape pcp-htop uses when it
 reads extra meters and columns from config at startup (M4).
 
@@ -11,12 +11,13 @@ Two jobs beyond simple registration.
 
 **Identities are dealt, and a collision is refused.** A card's colour is its address (M12), so two
 cards sharing one is not a cosmetic lapse but a broken addressing scheme. `deal_identity()` hands
-out
-from a finite palette in registration order and raises rather than repeating itself. The one
-inherited
-collision is listed in `GRANDFATHERED` with its reason, because silently permitting duplicates would
-make the guard decorative -- and silently *fixing* it would move a pixel on a picture the operator
-approved, which is a decision to ask for rather than to take.
+out from a finite palette in registration order and raises rather than repeating itself.
+`GRANDFATHERED` is the list of cards allowed to keep a colour another already holds, and it is
+empty: the palette
+gained the seventh identity `MAG` so the module card could be dealt its own. It stays because
+silently permitting duplicates would make the guard decorative -- and silently *fixing* a real
+collision would move a pixel on a picture the operator approved, which is a decision to ask for
+rather than to take.
 
 **Geometry hints are data.** `CARDS` in the board already held weights and minimums; those move here
 so the layout engine asks the registry what may go where instead of consulting a dict that happens

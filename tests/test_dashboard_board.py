@@ -291,6 +291,28 @@ class SelfTest(unittest.TestCase):
         diffs = spec.parity([("c", None, good)], [("c", None, bad)])
         self.assertTrue(diffs, "a colour change at a corner went unnoticed")
 
+    def test_the_bar_channel_audit_catches_a_switch_that_did_not_apply(self):
+        """The defect that check was written for: the mode says one thing, the pixels another.
+
+        Sabotaged the way it actually happened -- a default flipped so the painter never saw it --
+        by painting the requests card as `numbers` while the props the audit reads still say
+        `channel`. Nothing else in the suite exercises `bar_channel_audit`, so without this the
+        check's own ability to fail is unverified.
+        """
+        real = spec.draw_board
+
+        def painted_otherwise(W, H, g, **_ignored):
+            props = dataclasses.replace(board.props_from_fixtures(), bar_mode="numbers")
+            return real(W, H, g, p=props)
+
+        self.assertEqual(spec.bar_channel_audit(), [], "the shipped board already fails this check")
+        spec.draw_board = painted_otherwise
+        try:
+            self.assertTrue(spec.bar_channel_audit(),
+                            "a numbers column painted under channel mode went unnoticed")
+        finally:
+            spec.draw_board = real
+
 
 class TheCapacityFiguresAreNotReconstructed(unittest.TestCase):
     """The card used to print its budget as a literal and multiply the reserved half back out.

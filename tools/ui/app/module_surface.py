@@ -67,12 +67,14 @@ def read_declaration(manifest_path: Path) -> dict[str, Any] | None:
     if not isinstance(card, dict):
         raise ModuleSurfaceError(
             f"{module_id}: 'dashboard.card' must be an object, found {type(card).__name__}")
-    _reject_presentation(module_id, card)
+    _reject_presentation(module_id, card, block.get("actions", ()))
     return {"module_id": module_id, "card": card,
+            # Carried, not scheduled: no source in `ui.source` polls a module today, so an
+            # interval declared here is not what any timer reads. See `docs/modules.md`.
             "sources": block.get("sources", ()), "actions": block.get("actions", ())}
 
 
-def _reject_presentation(module_id: str, card: dict[str, Any]) -> None:
+def _reject_presentation(module_id: str, card: dict[str, Any], actions: Any = ()) -> None:
     """Refuse colour and glyph fields with a message that says why, not just that."""
     for key in ("accent", "colour", "color", "glyph", "icon"):
         if key in card:
@@ -97,7 +99,10 @@ def _reject_presentation(module_id: str, card: dict[str, Any]) -> None:
             raise ModuleSurfaceError(
                 f"{module_id}: a declared row must carry at least one column, found "
                 f"{columns!r}")
-    for action in card.get("actions", ()) or ():
+    for action in [*actions, *(card.get("actions", ()) or ())]:
+        # `actions` is the list the loader actually registers, and it lives *beside* `card`; the
+        # nested spelling is checked too so a manifest cannot park an unconfirmed action where the
+        # loader does not look. The rule is only real if it cannot be satisfied by placement.
         if isinstance(action, dict) and "confirm" not in action:
             raise ModuleSurfaceError(
                 f"{module_id}: action {action.get('id')!r} declares no confirmation. Every "
@@ -155,6 +160,11 @@ def probe(module_dir: Path, timeout: float = 2.0) -> dict[str, Any] | None:
 
     Read-only, bounded and non-interactive, matching the rule the compatibility probe already
     follows: a hook that hangs must not be able to hang the board with it.
+
+    Nothing calls this yet. `ui.source` has no module source, so the board's poll of the hook is
+    the unwired half of this contract -- see `docs/modules.md`, "What is wired today, and what is
+    not". The shell side of the rule is tested (`tests/test_module_dashboard_hook.py`); this is the
+    entry point that test does not reach.
     """
     script = module_dir / "module.sh"
     if not script.is_file():

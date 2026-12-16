@@ -1,10 +1,13 @@
 """Area charts and half-block pairs: series drawn as ground, not as decoration.
 
 Gridlines take the colour of whatever is behind them and are dropped rather than truncated at the
-plot's outer edge, and the series caps are drawn with the eighth-block steps so a rise smaller than
-one row is still visible. Both choices came out of the same review: a chart whose ink disagrees with
-the ground it sits on reads as a compression artefact, and an interface that looks damaged is one
-the operator stops trusting (M11, M15).
+plot's outer edge, and a series cap is a whole cell: any non-zero value paints at least one row, so
+a rise smaller than a row still shows. Sub-cell caps were tried and rejected -- one cell of extra
+resolution costs a band of one-cell stripes along the top of the area wherever the series is flat --
+and the shape of the profile is carried instead by mean-bucketing and scaling to a percentile. Both
+choices came out of the same review: a chart whose ink disagrees with the ground it sits on reads as
+a compression artefact, and an interface that looks damaged is one the operator stops trusting
+(M11, M15).
 """
 
 from __future__ import annotations

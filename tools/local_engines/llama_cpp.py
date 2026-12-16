@@ -250,18 +250,6 @@ class LlamaCppAdapter:
 
     # ---------------------------------------------------------------- diagnostics
 
-    def diagnostics(self, model: Mapping[str, Any], engine: Mapping[str, Any]) -> Mapping[str, Any]:
-        """Offline memory projection. Explicitly requested, never part of a launch.
-
-        llama.cpp is the only engine with an estimator shipped beside the server, and the change
-        that removed harness RAM admission kept it as a diagnostic. It stays here rather than in the
-        resolver so nothing can mistake a projection for an approval.
-        """
-        capacity = sibling_module("capacity")
-
-        return {"projection_engine": capacity.projection_engine(install=False)[0].name}
-
-
 def register(target: Registry) -> LlamaCppAdapter:
     adapter = LlamaCppAdapter()
     target.register(adapter)

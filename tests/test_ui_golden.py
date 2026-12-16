@@ -28,19 +28,6 @@ helpers.add_tools_to_path()
 from ui.audit import golden  # noqa: E402
 
 
-def palette_module():
-    """The module that *declares* the palette -- the only place a colour can be sabotaged.
-
-    Reached by name rather than through the board, because after step 1 the board does not own these
-    values. Step 3 moves them again into `ui.chroma.theme`, resolved once at startup, and this
-    is the
-    single line that has to follow, which is the argument for keeping the seam in one place.
-    """
-    from ui.chroma import tokens
-
-    return tokens
-
-
 class StoredPicture(unittest.TestCase):
     def test_the_picture_is_on_disk(self):
         """A lost fixture is not a caught regression: an absent store must fail loudly."""
@@ -85,10 +72,11 @@ class Falsifiability(unittest.TestCase):
         That distinction is a finding, not a preference. `ui.chroma.tokens.ACC` changes zero pixels:
         every consumer bound the value into its own namespace at import, so the declaring module is
         no longer a live source of truth for anything. `ui.widget.chart.ACC` changes 24 frames,
-        because that is the global the chart actually consults while painting. The same asymmetry
-        is what makes
-        the third test below necessary, and what step 3 removes -- a resolved theme object looked up
-        per frame is a seam that either works or fails loudly, instead of forty imports that froze.
+        because that is the global the chart actually consults while painting. The same asymmetry is
+        what makes the third test below necessary, and what the theme layer narrows rather than
+        closes: every *derived* colour is now one resolved object looked up per frame, a seam that
+        either works or fails loudly, while a tier-1 name a painter still imports by hand remains
+        frozen in that painter's namespace.
         """
         from ui.widget import chart
 

@@ -15,21 +15,19 @@ Two things this deliberately is not.
 It is not a retained scene graph with per-widget caching, which is Textual's model. The measurements
 in `docs/dashboard-architecture.md` §7 priced an immediate-mode rebuild at 40 ms per frame in Python
 and put the saving in retaining *cards* -- seven of them, non-overlapping, each owning one subject
---
-so card-level retention is the natural grain of invalidation here and a finer one would cost more in
-bookkeeping than it returns.
+-- so card-level retention is the natural grain of invalidation here and a finer one would cost more
+in bookkeeping than it returns.
 
 It is not a base class. `Widget` is a `Protocol`, so nothing has to inherit from anything to be a
 widget, and a function that already draws correctly can be adapted rather than rewritten. Structural
 typing is the point: the board's seven painters became props-taking callables in step 4a and will
 become widgets one at a time, and a required superclass would force all seven at once.
 
-`render` takes the theme as an argument instead of importing it. That is not ceremony -- after
-step 1
-it was measured that patching a colour where it is *declared* changes zero of the 28 golden frames,
-because every consumer had copied the string into its own namespace at import. An object handed in
-per
-call is a seam a test can move; twenty-three module-level bindings are not.
+`render` takes the theme as an argument instead of importing it. That is not ceremony -- after the
+board was split by layer it was measured that patching a colour where it is *declared* changes zero
+of the 28 golden frames, because every consumer had copied the string into its own namespace at
+import. An object handed in per call is a seam a test can move; a list of names frozen into painter
+modules is not.
 """
 
 from __future__ import annotations
@@ -64,8 +62,7 @@ class WidgetProps:
     Frozen and value-typed because a props object doubles as the payload of a retained-surface cache
     key (`ui.grid.region.Key`). Mutable props would make that key change identity without changing
     bytes, which is a stale frame waiting to happen, and would also mean two tests could not paint
-    the
-    same widget two different ways in one process -- the exact defect step 4a removed.
+    the same widget two different ways in one process -- the exact defect step 4a removed.
     """
 
 

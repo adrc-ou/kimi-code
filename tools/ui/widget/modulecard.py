@@ -133,20 +133,17 @@ class ModuleCard:
     """The protocol form of `module_card`, and the reference implementation of `ui.widget.protocol`.
 
     Chosen as the reference because its content comes entirely from outside core, so it is the
-    widget
-    where "props own content" has to be true or the module contract is decorative. It wraps the
-    function rather than replacing it: the registry still stores a plain painter callable, and
-    step 7
-    switches the board over once every card has a widget form, which is why both exist at once and
-    why `test_modulecard_and_function_agree` below pins that they produce the same cells.
+    widget where "props own content" has to be true or the module contract is decorative. It wraps
+    the function rather than replacing it: the registry still stores a plain painter callable
+    (`CardDef.paint`), and step 7 switches the board over once every card has a widget form, which
+    is why both exist at once and why they are compared cell by cell in
+    `tests/test_ui_protocol.py::test_the_widget_and_the_function_produce_identical_cells_and_colours`.
 
     It takes `theme` as an argument to satisfy the contract but does not yet read from it. That is
     stated rather than hidden: this widget still resolves ink through `ROW_INK`, which names a role
     and looks the colour up in the same table the loader validates against. Moving those lookups
-    onto
-    the theme object is a one-line change per site and is deliberately not smuggled into a commit
-    whose
-    purpose is establishing the protocol.
+    onto the theme object is a one-line change per site and is deliberately not smuggled into a
+    commit whose purpose is establishing the protocol.
     """
 
     def measure(self, avail: Size, props: WidgetProps) -> Size:

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 from datetime import date
@@ -17,11 +18,85 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+#: The directories a dependency check never walks: version control, this checkout's scratch, and
+#: anything a package manager materialised.
+SKIP_DIRS = {".git", ".local", ".ruff_cache", ".serena", "__pycache__", "node_modules"}
+
+def is_pin_source(name: str) -> bool:
+    """Whether a file name is one of the kinds that may pull an image by digest.
+
+    A Dockerfile pins the base a build starts from (in `FROM`, or in the `ARG` default a `FROM
+    ${VAR}` falls back to), a compose file pins what a service runs, and a shell script pins a
+    `docker run`. Workflows pin actions by commit rather than by digest, so they are not here.
+    """
+    return (
+        name == "Dockerfile"
+        or name.endswith(".sh")
+        or (name.startswith("compose") and name.endswith((".yaml", ".yml")))
+    )
+
+
+PINNED_IMAGE = re.compile(r"([A-Za-z0-9][A-Za-z0-9._:/+-]*)@sha256:([0-9a-f]{64})")
+
+
+def image_pins() -> dict[str, tuple[str, str]]:
+    """Every `image@sha256:...` in the tree, mapped to its digest and the file that states it.
+
+    A tree that pins one image at two digests is not describing one base, so this refuses rather
+    than letting a later comparison pick a winner.
+    """
+    found: dict[str, tuple[str, str]] = {}
+    for dirpath, dirnames, filenames in os.walk(ROOT):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+        for name in sorted(filenames):
+            if not is_pin_source(name):
+                continue
+            path = Path(dirpath) / name
+            for image, hex_digits in PINNED_IMAGE.findall(
+                path.read_text(encoding="utf-8", errors="replace")
+            ):
+                value = f"sha256:{hex_digits}"
+                known = found.get(image)
+                if known and known[0] != value:
+                    raise SystemExit(
+                        f"{image} is pinned to two digests: {known[1]} says {known[0]} "
+                        f"and {path.relative_to(ROOT)} says {value}"
+                    )
+                found.setdefault(image, (value, str(path.relative_to(ROOT))))
+    return found
+
+
+def check_image_pins(lock: dict) -> None:
+    """The lock records the digest each image is *actually pulled at*, in both directions.
+
+    ``images`` is the record the security-exception process reasons over, so a stale entry there
+    describes a base that never ships: ``65b138c`` moved `proxy/Dockerfile` and
+    `search-adapter/Dockerfile` to a new `python:3.14-alpine` index and updated the ``files``
+    digests of those two Dockerfiles, while ``images`` kept the index they had been built from.
+    ``check_vulnerabilities.py`` already refuses to take an image name from a human for exactly this
+    reason; this is the same failure one file later, and it is cheap to make impossible.
+    """
+    pins = image_pins()
+    for image, (value, where) in sorted(pins.items()):
+        if lock["images"].get(image) != value:
+            raise SystemExit(
+                f"dependencies.lock.json records {image} as {lock['images'].get(image)!r} "
+                f"but {where} pulls it at {value}"
+            )
+    for image in sorted(lock["images"]):
+        if image not in pins:
+            raise SystemExit(
+                f"dependencies.lock.json pins {image}, which no Dockerfile, compose file or "
+                "script pulls by digest"
+            )
+
+
 def main() -> None:
     lock = json.loads((ROOT / "dependencies.lock.json").read_text(encoding="utf-8"))
     for value in lock["images"].values():
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", value):
             raise SystemExit(f"invalid image digest: {value}")
+    check_image_pins(lock)
     for value in lock["sources"].values():
         if not re.fullmatch(r"[0-9a-f]{40}", value):
             raise SystemExit(f"invalid source commit: {value}")

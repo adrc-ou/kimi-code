@@ -339,13 +339,26 @@ class LaunchArgumentTests(unittest.TestCase):
         self.assertEqual(worker.plan_fd, 3)
 
     def test_the_launch_environment_puts_the_provisioned_tree_on_pythonpath(self):
-        """F3: dependencies install to environment/site-packages, which is not a default path."""
+        """F3: dependencies install to environment/site-packages, which is not a default path.
+
+        Asserted against a controlled environment, as the denylist case below does. The sanitizer
+        *prepends* to whatever ``PYTHONPATH`` the host already carries, so this test inherited the
+        developer's own value and failed on any machine that exports it -- a red run claiming the
+        isolation was broken when the host environment was merely present.
+        """
         from local_engines.mlx_lm import _sanitized_environment
 
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         site = str(root / "environment" / "site-packages")
-        environment = _sanitized_environment({"site_packages": site})
+        with mock.patch.dict(os.environ, {}, clear=True):
+            environment = _sanitized_environment({"site_packages": site})
         self.assertEqual(environment["PYTHONPATH"], site)
+
+        with mock.patch.dict(os.environ, {"PYTHONPATH": "/host/already/set"}, clear=True):
+            inherited = _sanitized_environment({"site_packages": site})
+        self.assertEqual(inherited["PYTHONPATH"].split(os.pathsep), [site, "/host/already/set"],
+                         "the provisioned tree resolves first and the host's own path is kept "
+                         "behind it")
 
     def test_engine_policy_variables_never_reach_the_sanitized_environment(self):
         """The denylist blocks what it names - including the case macOS actually exposes them in.

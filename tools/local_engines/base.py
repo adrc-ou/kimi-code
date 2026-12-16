@@ -218,11 +218,6 @@ class EngineAdapter(Protocol):
         """Prove the engine can compute. Metadata agreement is not readiness."""
         ...
 
-    def diagnostics(self, model: Mapping[str, Any], engine: Mapping[str, Any]) -> Mapping[str, Any]:
-        """Optional adapter-specific evidence. Must never be required for a launch."""
-        ...
-
-
 class Registry:
     """Engine kind to adapter, populated by the modules that define them."""
 

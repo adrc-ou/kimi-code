@@ -46,8 +46,10 @@ TEXT = "text"              #: readable ink: body text, labels, numbers
 GRAPHIC = "graphic"        #: an mark, bar or rule that must be seen, not read
 SEPARATION = "separation"  #: two adjacent surfaces that must not merge at a glance
 
-#: Tier 1 as a table rather than as twenty-three module attributes, so `resolve` can be handed a
-#: palette that is not this one. A name added to `tokens` must be added here or it is unreachable.
+#: Tier 1 as a table rather than as scattered module attributes, so `resolve` can be handed a
+#: palette that is not this one. Every value a role is *derived from* belongs here; a constant a
+#: widget reads unchanged -- `SURFACES`, and `STALE_MAX`, which is an age limit and not a colour --
+#: stays out of the table because resolving it would invent a role nobody asked for.
 REFERENCE = {name: getattr(_tokens, name) for name in (
     "ACC", "AMB", "AXIS", "CYA", "DANGER", "DIM", "FAINT", "GRID", "GRID_SOFT", "GRN", "MAG",
     "METER_BODY", "ORG", "PAPER", "RED", "ROOMY", "S1", "S2", "S3", "TAB_INK", "TXT",

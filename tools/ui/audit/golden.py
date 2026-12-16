@@ -55,42 +55,34 @@ APPROVED_COMMIT = "9606d10f0b54d593598ed8805a0a5e9efd9bce90"
 #: an input the engine reads, not an artefact a run produces.
 STORE = _HERE / "approved.json.gz"
 
-#: The module that owns the approved shape list today, and the one that will own it after step 1.
-#: Resolved in order, so the goldens survive the move without a commit that is deliberately red:
-#: ``dashboard`` is deleted by step 1's last edit, and the fallback is what lets the split land in
-#: reviewable pieces rather than one unreviewable one.
+#: The module that owns the approved shape list: the conformance spec that sits beside the mockup
+#: board, which is the picture the engine is required to reproduce.
 #:
-#: This is the *spec* module rather than the board, because the spec is what enumerates the approved
-#: shapes and it imports the board itself. The current copy uses flat imports (``from board import
-#: *``), so its own directory goes on the path with it; the ``ui.`` candidate needs no such help.
-_SPECS = ("ui.showcase.spec", "spec")
-_LEGACY_DIR = _HERE.parents[2] / "dashboard"
+#: This is the *spec* module rather than the board, because the spec is what enumerates the
+#: approved shapes and it imports the board itself. It uses flat imports (``from board import
+#: *``), so its own directory goes on the path before it is imported.
+_SPEC_MODULE = "spec"
+_SPEC_DIR = _HERE.parents[2] / "dashboard"
 
 _cache: dict[str, Any] | None = None
 
 
 def spec() -> Any:
-    """The conformance driver, whichever layer the board currently lives in."""
+    """The conformance driver that enumerates every approved frame."""
     global _cache
     if _cache is not None:
         return _cache
     import importlib
 
-    for name in _SPECS:
-        try:
-            _cache = importlib.import_module(name)
-            return _cache
-        except ImportError:
-            continue
-    if _LEGACY_DIR.is_dir() and str(_LEGACY_DIR) not in sys.path:
-        sys.path.insert(0, str(_LEGACY_DIR))
-        for name in _SPECS:
-            try:
-                _cache = importlib.import_module(name)
-                return _cache
-            except ImportError:
-                continue
-    raise RuntimeError(f"no board implementation importable from {_SPECS}")
+    if not _SPEC_DIR.is_dir():
+        raise RuntimeError(f"no approved picture to compare against: {_SPEC_DIR} is absent")
+    if str(_SPEC_DIR) not in sys.path:
+        sys.path.insert(0, str(_SPEC_DIR))
+    try:
+        _cache = importlib.import_module(_SPEC_MODULE)
+    except ImportError as exc:
+        raise RuntimeError(f"cannot import the approved-shape spec from {_SPEC_DIR}") from exc
+    return _cache
 
 
 def encode_grid(cv: Any) -> dict[str, Any]:

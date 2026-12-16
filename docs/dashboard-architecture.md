@@ -6,8 +6,12 @@ running dashboard, the embedded shell, and every overlay between them. It is roo
 where a decision below contradicts an instinct the manifesto does not state, the
 manifesto wins and this document is wrong.
 
-This is a plan, not an implementation. Nothing here has been built except the mockup in
-§2, which exists and is approved.
+This document is the plan, and §8 records how much of it has landed: steps 0 through 6 are in the
+tree, step 7 is part-made. Sections 1 and 2 are the *baseline assessment of the mockup* at the
+moment the plan was written — they describe `dashboard/`, which still exists and is still the
+approved picture the goldens are captured from, not the engine in `tools/ui/` that was built to
+reproduce it. Where a sentence below is written in the future tense about a step §8 marks landed, §8
+is right and the sentence is stale.
 
 ---
 
@@ -29,7 +33,7 @@ constraint solver at the heart of `plan()`: those encode real decisions and they
 survive intact. What does not survive is the file layout, the global variables, and the
 absence of a component contract.
 
-| Best practice | Today | The evidence |
+| Best practice | The mockup | The evidence |
 | --- | --- | --- |
 | Presentation decoupled from data | **No** | Six painters read ten module-level fixtures (M1) |
 | Reusable composable components | **Partial** | 42 functions in one file, no contract, no composition, no registry (M3, M4) |
@@ -211,6 +215,21 @@ tools/ui/
 definitions, which is what it always was — and the launch flow's `menu`/`forest`/
 `input`/`workspaces` become `tools/ui/step/`, peers of the dashboard under the same
 `app/` loop rather than a separate program that exits into it.
+
+**As built, three names in that tree never arrived**, and §8 is where the current state is recorded,
+not here:
+
+- `audit/budget.py` was not created. The §7 cost floor is asserted in
+  `tests/test_ui_budget.py::FrameBudget`, which is the command CI actually runs, so the floor is
+  enforced — just from the suite rather than from a script beside the goldens.
+- `showcase/` and `step/` were not created. `dashboard/board.py` still owns the fixtures and the
+  approved shape list precisely because `tools/ui/audit/golden.py` captures the 28 grids from it,
+  which is the safety device §8 depends on; deleting the mockup would delete the reference. The
+  launch flow is still `tools/tui/`, and `tools/ui/shell/handoff.py` is the boundary between the
+  two rather than one loop owning both.
+- Step 1's "one emitter" clause did not land. `ui/grid.canvas` owns the grid; run coalescing is
+  still in `tools/tui/cells.py` and the board's terminal encoding in `dashboard/ansi.py`, so
+  `shell/emit.py` remains a target rather than a file.
 
 ### 3.1 The component contract
 
@@ -444,6 +463,12 @@ the interface in the entire plan.
 | | instance id, workspace, keepawake | launcher state files | **exists** |
 | banner | drain mode | the app's own mode (M20) | new, local |
 
+The status column in that table is the design phase's, not the tree's: **`/inflight` is no longer
+"new"** — it is registered on the proxy, parsed by `ui.source.inflight`, and driven end to end by
+`tests/test_ui_inflight.py` against a proxy that test starts itself. §8 records what has landed.
+"`new contract`" for MODULES is likewise historical: the loader is `ui.app.module_surface` and the
+state hook is `module_dashboard`.
+
 The proxy's `/healthz` already returns per-lane context, max input, output clamp,
 reservation, exclusivity, counter ids, engine liveness, the eviction statistics, the
 recovery snapshot, and the enforcement counters. The dashboard is less of a data
@@ -571,7 +596,7 @@ core than the schema requires.
 
 ## 7. Performance budget
 
-Baseline, measured on this repository at the approved 160×48 shape (commands in §7.2):
+Baseline, measured on this repository at the approved 160×48 shape (commands in §7.3):
 
 | Measurement | Value |
 | --- | --- |
@@ -590,7 +615,7 @@ Baseline, measured on this repository at the approved 160×48 shape (commands in
 The frame decomposes honestly: **the seven cards are four fifths or more of it, and in
 steady state most of them had nothing to repaint.** The 23.3 ms of text metrics lives
 *inside* that repaint rather than beside it, so the two savings overlap and are not
-added — which is why the targets below are stated per path. Repeated runs of §7.2 on one
+added — which is why the targets below are stated per path. Repeated runs of §7.3 on one
 machine spread the frame across 45.7–49.0 ms (±4%), so floors are set with that slack in
 them and a CI assertion is written against a *cell count*, never against one number.
 
@@ -607,13 +632,13 @@ so a loaded runner cannot fail them for unrelated reasons:
 | --- | --- | --- |
 | Text metrics per frame | **< 0.3 ms** | memoised `run_width` + a 64 KiB class table: 23.3 ms of the frame measured away (17.4 + 6.0), and 1.1 → 0.1 ms on the isolated hot loop, 8.2× |
 | Static *full* rebuild, 160×48 | **< 30 ms** after step 2, **< 20 ms** goal | **both met: 23.1 ms after step 2, 14.2 ms after step 4b** (was 45.7–49.0), with the 28 golden grids byte-identical throughout |
-| Steady-state repaint, one card dirty | **< 6 ms**, goal **< 3 ms** | **met: 2.14 ms measured after step 4b**, against 14.2 ms for the same frame rebuilt (85% saved). The goal was reached by retaining whole cards rather than by the planned sub-region invalidation inside a card, because the residual turned out to be the *composite*, not the paint: blitting six unchanged cards one cell at a time cost more than painting one changed card. See §7.3 |
+| Steady-state repaint, one card dirty | **< 6 ms**, goal **< 3 ms** | **met: 2.14 ms measured after step 4b**, against 14.2 ms for the same frame rebuilt (85% saved). The goal was reached by retaining whole cards rather than by the planned sub-region invalidation inside a card, because the residual turned out to be the *composite*, not the paint: blitting six unchanged cards one cell at a time cost more than painting one changed card. See §7.2 |
 | Bytes per steady-state frame | **< 2 KiB** | measured 390 bytes for a one-cell change; a lane row changing is a few hundred more |
 | Resize repaint | **< 40 ms, budget 100 ms** | full rebuild is correct here (M22's rule for any structural change) and a drag-resize coalesces to one paint per frame |
-| Idle session | **0 paints** | M5: no source changes, no message, no frame. The current `IDLE_REPAINT` is what this target deletes |
+| Idle session | **0 paints** — **met** | M5: no source changes, no message, no frame. `IDLE_REPAINT` -- the twenty-second timeout that re-emitted the whole frame -- is gone, and `tests/test_ui_idle.py` asserts an idle session paints nothing |
 | Conformance suite, both registers | **< 60 s**, **not yet met: 91 s** | the "7 m 26 s baseline" was measured wrong; see the correction after this table |
-| Steady-state RSS | **< 40 MB** | two 7,680-cell grids plus seven retained card surfaces plus ring buffers; a dashboard that outruns the thing it observes is not a dashboard |
-| CPU while idle | **< 0.5 %** of one core | the operator's machine is doing inference |
+| Steady-state RSS | **< 40 MB** | **target, never measured here.** The arithmetic is the argument — two 7,680-cell grids plus seven retained card surfaces plus ring buffers — and nothing in this repository reads the board's own RSS. Engine RSS is read and reported (`host_caps`, the adapters); board RSS has no instrument. |
+| CPU while idle | **< 0.5 %** of one core | **target, never measured here**, and the stated reason is a justification for the bound rather than evidence about it. The idle-session row above is the measurable half of the same claim: zero paints is what keeps this one plausible. |
 
 Read that table as a warning about ordering: **the metrics fix is nearly free and worth
 47%, and everything after it comes from not painting the six cards that did not change.**
@@ -668,7 +693,7 @@ against 2.23 µs. Then memoise `run_width` on the string: the same 200 label str
 measured hundreds of times per frame, and a dict hit is not a 51-range scan. Neither
 change alters a painted pixel, which is what makes it step 4a rather than a phase.
 
-### 7.3 Step 4b: where the time actually went
+### 7.2 Step 4b: where the time actually went
 
 The plan assumed the cost of a cache miss was painting a card, so the retained-surface work was
 expected to land near the card's own 2.4–9.4 ms and the goal of < 3 ms was reserved for a later
@@ -694,7 +719,7 @@ Two consequences recorded so they are not rediscovered:
   23.1 ms figure is therefore not directly the same code path, and the honest claim is the ratio
   measured in one process: **85% less work for a frame in which one card changed.**
 
-### 7.2 Reproducing every number in this document
+### 7.3 Reproducing every number in this document
 
 ```bash
 python3 - <<'PY'
@@ -834,7 +859,11 @@ Cut the 1,260-line file along the seam already visible in its own symbol list:
 `figlet_number`, `smblock_width`, `status_mark`, `calm_frame`), and
 `tools/ui/audit/` (`legibility_audit`, `calm_audit`, `even_widths`, `cells`, `cells_fit`).
 
-`grid/canvas.py` also absorbs `cells.py`'s `BRIDGE` coalescing so there is one emitter.
+`grid/canvas.py` also absorbs `cells.py`'s `BRIDGE` coalescing so there is one emitter (it did not —
+`cells.py` still owns coalescing and `dashboard/ansi.py` the board's terminal encoding; see §3 "As
+built"). Of the names in the list above, `legibility_audit` landed in `ui/audit/picture.py`,
+`calm_audit` and `calm_frame` in `ui/widget/calm.py`, and `even_widths` and `cells_fit` in
+`ui/flow/columns.py` rather than in `ui/audit/`.
 **Acceptance: golden grids byte-identical; the 19 checks unchanged and passing; ruff
 clean; `import dashboard.canvas` raises `ModuleNotFoundError`.**
 
@@ -842,11 +871,15 @@ clean; `import dashboard.canvas` raises `ModuleNotFoundError`.**
 
 §7.1. Land the measurement harness alongside it so the numbers are CI's, not mine.
 **Acceptance: static full rebuild < 30 ms as the committed floor, with the measured
-landing point around 25.7 ms recorded (§7); text metrics < 0.3 ms; `app.py --check` for both
-tiers under 60 seconds at unchanged coverage (measured baseline: 7 m 26 s); byte-identical grids; `budget.py` committed and failing
-when any floor is broken.** The sub-10 ms figures belong to step 4a's retained surfaces
-and must not be asserted here, because the metrics fix cannot reach them — and a floor
-nobody can meet is a floor that gets deleted under pressure.
+landing point around 25.7 ms recorded (§7); text metrics < 0.3 ms; `app.py --check` under
+60 seconds at unchanged coverage (the "for both tiers / 7 m 26 s" baseline in that first draft was
+double-counting -- `app.py --check` is tier-independent and computes the same 19 checks twice, so the
+real unique work was 225 s and the landing point 91 s, still short of the floor; see §7.1's
+correction); byte-identical grids; a committed cost floor that fails when any bound is
+broken** -- that last one landed as `tests/test_ui_budget.py::FrameBudget` rather than the
+`budget.py` this step named, which §3 "As built" records. The sub-10 ms figures belong to step 4a's
+retained surfaces and must not be asserted here, because the metrics fix cannot reach them — and a
+floor nobody can meet is a floor that gets deleted under pressure.
 
 ### Step 3 — `chroma/theme.py`: tokens as tiers, guarantees as code
 
@@ -875,9 +908,12 @@ detected**, which is the executable form of "the painters take props by value".
 ### Step 5 — Registry, model, and the end of ambient everything
 
 `app/registry.py` holds cards, widgets, actions and bindings; `d_module` is deleted and
-`module_dashboard.py` renders whatever §6 declared; `model/dashboard.py` replaces the
+`app/module_surface.py` renders whatever §6 declared, with live state arriving through a module's
+`module_dashboard` hook; `model/dashboard.py` replaces the
 fixtures; `source/*` gains the clock. The board's data is now a `DashboardModel`
-instance, and the prototype's fixtures become `showcase/model()` returning one.
+instance, and the prototype's fixtures become `showcase/model()` returning one (that last move did
+not happen — see §3 "As built"; the mockup still owns them because the goldens are captured from
+it).
 **Acceptance: a fixture module that core has never heard of produces a card and a
 working action; removing it from the registry removes the card with no other edit;
 `grep -n "comfyui" tools/ui/` hits only test fixtures.**
@@ -922,16 +958,26 @@ not a standing arrangement.
 Verification that must accompany any further change here, in the order that catches the most:
 
 ```sh
-python3 -m venv .venv && .venv/bin/pip install -r proxy/requirements.lock   # system python lacks aiohttp
-.venv/bin/python -m unittest discover -s tests     # ~2258 tests; a dependency-free run SKIPS, it does not fail
+python3 -m venv .venv && .venv/bin/pip install -r proxy/requirements.lock PyYAML
+.venv/bin/python -m unittest discover -s tests     # 2360 tests, ~3.5 min, OK with 40 skipped
 (cd tools && ../.venv/bin/python -m ui.audit.golden verify)                  # 28 frames, byte-exact
 (./dashboard/nerd ; ./dashboard/plain)                                        # both registers still paint
 ```
 
+`PyYAML` is not in the proxy's lock: `tests/test_ci_workflow.py` and
+`tests/test_isolated_python_modules.py` import it directly and nothing else pulls it, so installing
+the lock alone measures 2352 tests with `errors=2` instead of 2360.
+
 Two traps worth knowing before the first edit. Narrowing the unittest filter hides regressions -- a
 `-p` pattern once concealed four of them, including the test that proves a fixed bug cannot return.
-And an import error on `aiohttp` or `yaml` presents as skips rather than as red, so a suite that never
-ran can look green.
+And a missing dependency is only *half* loud: `tests/test_model_proxy.py` raises `SkipTest` at module
+scope, so its rate, reservation, retry and route assertions thin out quietly, while
+`tests/test_local_proxy.py`, `tests/test_proxy_recovery.py`, `tests/test_ci_workflow.py` and
+`tests/test_isolated_python_modules.py` import `aiohttp`/`yaml` at module scope and fail the run
+outright. Measured on a dependency-free interpreter: `FAILED (failures=1, errors=4)`, 2045 tests
+counted instead of 2360. So a missing dependency reddens the suite -- but read *which* files
+vanished before believing a green run, and never name one of those modules directly to check,
+because a module-level `SkipTest` raised that way surfaces as a traceback rather than as a skip.
 
 Next slice, smallest first, each ending with the goldens byte-identical or a stated reason they
 moved: the `d_lanes` mock budget and footer lines, then `d_throughput`'s totals row (its data is
@@ -972,13 +1018,14 @@ verified here, the second is a proposal written from reading the code, and it wa
 your run rather than trusting.
 
 Run them from the repository root with an interpreter that has the proxy's dependencies. The
-system Python on a developer machine usually does not, and the failure goes the wrong way
-quietly: several suites import `aiohttp` at module scope, and without it they report as skips or as
-import errors rather than as red.
+system Python on a developer machine usually does not, and the failure is only partly loud: a few
+suites raise `SkipTest` at module scope and quietly thin out, while the ones that import `aiohttp`
+or `yaml` at module scope error the run. Compare the test count against the number below rather
+than trusting an `OK`.
 
 ```sh
-python3 -m venv .venv && .venv/bin/pip install -r proxy/requirements.lock
-.venv/bin/python -m unittest discover -s tests              # OK, ~2180 tests, 31 skipped
+python3 -m venv .venv && .venv/bin/pip install -r proxy/requirements.lock PyYAML
+.venv/bin/python -m unittest discover -s tests              # OK, 2360 tests, 40 skipped
 (cd tools && ../.venv/bin/python -m ui.audit.golden verify) # PASS: 28 approved frames
 ./dashboard/nerd ; ./dashboard/plain                        # the mockup, two registers
 ```
@@ -1026,16 +1073,25 @@ All 19 checks survive the conversion and each is re-expressed against the contra
 rather than against `board.py`. Three of them are the reason the rest can be trusted:
 `card frames` (proved falsifiable — delete a corner, get 36 problems), `calm holds
 space` (proved — remove the artwork, get 24), and `tier parity` (proved — recolour one
-tier's corner, watch it fail). `bar_channel_audit` reads `BAR_MODE` from a star-import, so a
-check that depends on ambient configuration is corrected as part of step 4: the check
-receives the props like everything else.
+tier's corner, watch it fail). `bar_channel_audit` was the one check that still depended on
+ambient configuration — it read `BAR_MODE` and `REQUESTS` through a star-import while the painter
+read them off the props — and that is now closed: the check takes the same `BoardProps` the painter
+takes, and `tests/test_dashboard_board.py::SelfTest::test_the_bar_channel_audit_catches_a_switch_that_did_not_apply`
+supplies the falsification the other eighteen borrowed from `frame_check`.
 
-New checks the contract makes possible and the mockup cannot do today: `budget` (§7's
-floors), `resize stability` (two paints of the same model at the same size, assert the
-card rectangles are identical — M8 as a test), `idle zero paints` (M5), `no module
-painting` (a module payload with a control character or a colour literal is rejected),
-`legend is keymap` (M18), `ambiguous wide` (the whole size ladder re-planned with
-`ambiguous=2` — M14's unexercised parameter), and `foreign module` (M4's fixture).
+Of the checks this section proposed as things "the mockup cannot do today", most now exist, under
+these names: `budget` is `tests/test_ui_budget.py::FrameBudget` (the floor CI runs), `idle zero
+paints` is `tests/test_ui_idle.py::IdleSessionPaintsNothing`, `no module painting` is
+`tests/test_ui_module_surface.py::PresentationIsRefused`, `legend is keymap` is
+`tests/test_ui_keymap.py::LegendIsGenerated`, and `foreign module` is
+`tests/test_ui_registry.py::ForeignModuleSurface`. M14's `ambiguous` parameter is exercised at the
+glyph-width layer, over codepoint samples at both `ambiguous=1` and `ambiguous=2`
+(`tests/test_ui_budget.py::WidthIsUnchanged`), rather than by re-planning the whole size ladder.
+
+**One is still missing: `resize stability` as specified** — paint one model twice at one size and
+assert the card rectangles are identical, which is M8 written as a test. What exists instead is the
+`resize ladder` check in `dashboard/spec.py`, which sweeps sizes for integrity (nothing crosses a
+border, no label loses its step) but never asks whether two paints at the *same* size agree.
 
 ---
 
@@ -1047,12 +1103,17 @@ Recorded rather than answered, because each needs the operator rather than an ar
    the launch flow to ANSI-16 with a stated reason about inherited contrast. One
    terminal, two surfaces. Recommendation: keep the derivation-by-guarantee theme, run
    truecolor when the terminal claims it *and* the derived table passes, and let
-   ANSI-16 be a real reduced theme rather than a re-mapping — which is only cheap once
-   step 3 exists.
-2. **`/inflight`'s authentication.** `/healthz` is unauthenticated and reachable from
-   the agent container today. The new endpoint carries per-request byte counts and
-   prompt digests. Recommendation: the session credential the proxy already mounts, and
-   the collector authenticates as the operator's own client, not the agent's.
+   ANSI-16 be a real reduced theme rather than a re-mapping. That is now a local change
+   rather than a re-plumbing — the resolved theme landed, so every derived colour is
+   computed in one place — but no ANSI-16 tier has been declared: `theme.resolve()`
+   still produces one palette.
+2. **`/inflight`'s authentication.** Settled, against the recommendation above: the handler is
+   deliberately unauthenticated, matching `/healthz`, reachable only from the agent network, and it
+   exposes a truncated SHA-256 of the newest prompt as a grouping label and nothing else — no body,
+   no headers, no credentials. The reasoning is in the handler's own docstring
+   (`proxy/model_proxy.py`, `inflight_report`); reopening it is a security decision for the operator,
+   not a cleanup. `tools/proxy_stats.py` already sends the session bearer to the endpoint, so the
+   probe needs no change if the answer ever becomes "protect it".
 3. **Focus rings on a glanceable board.** The operator was unconvinced tabbing is the
    right interaction mode. Recommendation: no visible ring at all on the board, with
    `[r]`-style jumps as the primary verbs and focus materialising only inside an opened
@@ -1061,9 +1122,11 @@ Recorded rather than answered, because each needs the operator rather than an ar
 4. **Does the launch flow keep its 80×24 floor?** It has never had one; the dashboard
    does. Raising the launcher to the same floor is a behaviour change for someone on a
    small terminal, and step 7 is where the two become one question.
-5. **Where the golden grids live.** In-repository compressed fixtures are ~a few hundred
-   KB and are honest; regenerating them from a frozen step 0 commit is cheaper and
-   depends on git history being available in CI, which it may not be.
+5. **Where the golden grids live.** Settled by the tree: in-repository and compressed, at
+   `tools/ui/audit/approved.json.gz`, with the revision they were captured from recorded as
+   `APPROVED_COMMIT` beside them. A lost store fails loudly rather than silently
+   (`StoredPicture::test_the_picture_is_on_disk`), which is the property the git-history
+   alternative could not offer in a CI job that may not have it.
 
 ---
 

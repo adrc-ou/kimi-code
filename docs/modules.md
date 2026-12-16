@@ -127,8 +127,21 @@ lifecycle hooks below. `module_dashboard` prints exactly one JSON object to stdo
 non-interactive and bounded, and is skipped if absent; the dashboard treats a module that reports
 nothing as state it does not know rather than as state that is fine.
 
-The static content above is drawn from the manifest. Live values come from the hook, so a manifest is
-never rewritten because a queue depth changed.
+The static content above is drawn from the manifest. Live values are specified to come from the
+hook, so a manifest is never rewritten because a queue depth changed.
+
+**What is wired today, and what is not.** The manifest, the loader, the card and both hook
+contracts are live: `read_declaration` validates the declaration and `card_defs` registers the card,
+and `tests/test_module_dashboard_hook.py` exercises `module_dashboard` and
+`module_dashboard_action` as a real subprocess against the rules above. What does **not** yet run is
+the board's own polling of that hook: `ui.source` has no module source, so nothing in a running
+session calls the hook on a timer, and a `sources` entry is therefore accepted and carried in the
+parsed declaration without scheduling anything -- including its `interval_s`, which no code reads.
+Core sources set their own rate through `ui.source.base.Source.interval`, which also requires a
+stated `reason` (M10), so an interval a module declared could not be honoured by that mechanism
+either without saying why. Wiring the module source is part of the launch flow's remaining step in
+`docs/dashboard-architecture.md` §8; until it lands, a module that declares `sources` gets a card
+painted from its static declaration and nothing else.
 
 ## Selection and ordering
 

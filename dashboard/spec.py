@@ -18,7 +18,7 @@ import ansi
 from board import *  # noqa: F401,F403
 from ui.audit.picture import *  # noqa: F401,F403
 
-# Step 1 is dissolving canvas.py into ui by layer; the checker's whole argument is that it sees
+# The board's vocabulary is split across `ui` by layer; the checker's whole argument is that it sees
 # the vocabulary under test without naming it, so each new layer joins the import list rather
 # than the list being enumerated by hand (see this module's docstring for why that is deliberate).
 from ui.chroma.math import *
@@ -136,38 +136,6 @@ SHAPES = [("232 × 58", "ultrawide", 232, 58, False),
          ("104 × 30", "small", 104, 30, False),
          ("86 × 62", "portrait", 86, 62, False),
          ("80 × 24", "support floor", 80, 24, True)]
-
-CONTRAST_RULES = [
-    ("primary text on card", TXT, S1, 7.0),
-    ("secondary text on card", DIM, S1, 4.5),
-    ("tertiary text on card", FAINT, S1, 3.0),
-    ("axis text on card", AXIS, S1, 3.0),
-    ("white on the drain banner", WHITE, DANGER, 4.5),
-    ("banner distinct from the card surface", DANGER, S1, 2.5),
-    ("alarm rail on the page void", RED, VOID, 3.0),
-    ("signal red as ink", RED, S1, 4.5),
-    ("calm meter fill on card", ACC, S1, 3.0),
-    ("card lifts off the page", S1, VOID, 1.22),
-    ("title strip separates from the card", S2, S1, 1.10),
-    ("plot separates from the card", THEME.surface["plot"], S1, 1.25),
-    # A channel is a boundary, not a value: the fill and its head carry the reading, so
-    # the well only has to be findable. The floor used to be 1.15, which the lightest
-    # readable groove could not beat without out-shouting the bar it was framing.
-    ("meter groove separates from the card", S3, S1, 1.10),
-    ("title text on the strip", TXT, S2, 7.0),
-    # every series colour is solved to the same weight against its own ground, so a
-    # pale accent can't wash out and a loud one can't shout (see data_fill)
-    # The series colours are the dealt identities, not a second list of hex values: the table used
-    # to restate the palette here, which meant a retheme had to be done in two places and the check
-    # would pass either way -- passing on a value nobody paints is the failure mode M11 is about.
-    *[("series on its plot ground", data_fill(a, THEME.surface["plot"]),
-       THEME.surface["plot"], 3.0)
-      for a in sorted(set(THEME.identity.values()))],
-    ("rule on card", GRID_SOFT, S1, 1.5),
-    ("meter body on its groove", alpha(ACC, S1, METER_BODY), S3, 1.5),
-    ("meter head on its body", ACC, alpha(ACC, S1, METER_BODY), 1.4),
-    ("meter head on the card", ACC, S1, 3.0),
-]
 
 def parity(nf, pl):
     """The two tiers must be identical in style and geometry; only glyphs may differ."""
@@ -344,35 +312,41 @@ def bar_channel_audit():
 
     A default was flipped, the build stayed green, and the board was unchanged --
     the edit had not applied, and nothing looked at the rendered cells. This does.
+
+    It takes its `bar_mode` and its rows from the props the painter takes them from,
+    not from the module globals, so a board painted from any other props can be
+    audited too (step 4's rule: a check receives its data like everything else).
     """
     bad = []
-    cv = draw_board(160, 48, NF_G)
+    p = props_from_fixtures()
+    mode = p.bar_mode
+    cv = draw_board(160, 48, NF_G, p=p)
     x, y, w, h = [r for r in plan(160, 48)[0] if r[0] == "requests"][0][1:5]
     hdr = "".join(cv.g[y + 2][c][0] for c in range(x, x + w))
-    want_col = "carried" if BAR_MODE == "numbers" else "bar"
+    want_col = "carried" if mode == "numbers" else "bar"
     if want_col not in hdr:
-        return [f"BAR_MODE={BAR_MODE}: the {want_col!r} column is not in the header"]
-    if BAR_MODE != "numbers" and "carried" in hdr:
-        return [f"BAR_MODE={BAR_MODE}: both a bar and its numbers are claimed"]
+        return [f"bar_mode={mode}: the {want_col!r} column is not in the header"]
+    if mode != "numbers" and "carried" in hdr:
+        return [f"bar_mode={mode}: both a bar and its numbers are claimed"]
     bx = x + hdr.index(want_col)
     rows = [sum(1 for c in (cv.g[yy][t2][2] for t2 in range(bx, bx + 9)) if c == S3)
             for yy in range(y + 3, y + 8)]
     heads = [any((cv.g[yy][t2][2] or S1) not in (S1, S3) for t2 in range(bx, bx + 9))
              for yy in range(y + 3, y + 8)]
-    if BAR_MODE == "channel":
+    if mode == "channel":
         # a bar at 98% of its own column has no spare track left, so "no grooves in
         # that row" is correct there; what would be wrong is a row that is nowhere
         # near full and still shows no channel, or channels that do not grow as the
         # fills shrink (the rows are sorted by pressure, so the counts must follow)
-        fracs = [r[5] for r in sorted(REQUESTS, key=lambda r: -r[5])][:len(rows)]
+        fracs = [r[5] for r in sorted(p.requests, key=lambda r: -r[5])][:len(rows)]
         for f, g in zip(fracs, rows, strict=False):
             if g == 0 and f < 0.93:
                 bad.append(f"channel mode: a {f:.0%} bar drew no empty track")
         if any(b < a for a, b in zip(rows, rows[1:], strict=False)):
             bad.append(f"channel mode: grooves do not grow as fills shrink {rows}")
-    if BAR_MODE == "bar" and any(rows):
-        bad.append(f"BAR_MODE=bar but {rows} groove cells were painted")
-    if BAR_MODE != "numbers" and not any(heads):
+    if mode == "bar" and any(rows):
+        bad.append(f"bar_mode=bar but {rows} groove cells were painted")
+    if mode != "numbers" and not any(heads):
         bad.append("no bar fill rendered at all in the bar column")
     return bad
 

@@ -377,6 +377,165 @@ def _arithmetic(expression: str) -> int:
     return walk(_ast.parse(expression, mode="eval"))
 
 
+class ImageDigestPinTests(unittest.TestCase):
+    """``dependencies.lock.json`` states the digest every image is actually pulled at.
+
+    The lock's ``images`` block is the record the security-exception process reasons over, so an
+    entry left behind when a Dockerfile moves to a newer index describes a base that never ships -
+    which is what happened to ``python:3.14-alpine``, bumped in ``65b138c`` in both Dockerfiles and
+    in ``files`` and not in ``images``. Checked through ``scripts/check_locks.py`` itself rather
+    than by repeating its patterns here, so this test cannot go green while the gate it covers is
+    the thing that is broken.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "harness_check_locks", ROOT / "scripts" / "check_locks.py"
+        )
+        cls.gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.gate)
+        cls.lock = json.loads((ROOT / "dependencies.lock.json").read_text())
+
+    def test_the_lock_matches_every_digest_pin_in_the_tree(self):
+        self.assertTrue(self.gate.image_pins(), "no image is pinned by digest anywhere")
+        self.gate.check_image_pins(self.lock)
+
+    def test_a_stale_digest_is_refused(self):
+        """The gate has to be able to fail, or it reports a clean sheet it never checked."""
+        drifted = json.loads(json.dumps(self.lock))
+        image = sorted(self.gate.image_pins())[0]
+        drifted["images"][image] = "sha256:" + "ab" * 32
+        with self.assertRaises(SystemExit):
+            self.gate.check_image_pins(drifted)
+
+    def test_an_image_nothing_pulls_is_refused(self):
+        orphaned = json.loads(json.dumps(self.lock))
+        orphaned["images"]["example.invalid/nothing:pinned"] = "sha256:" + "cd" * 32
+        with self.assertRaises(SystemExit):
+            self.gate.check_image_pins(orphaned)
+
+    def test_one_image_pinned_at_two_digests_is_refused(self):
+        """Two pins of one name are two bases claiming one record, whichever one the lock holds."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for directory in ("a", "b"):
+                (root / directory).mkdir()
+                digest = "ab" * 32 if directory == "a" else "cd" * 32
+                (root / directory / "Dockerfile").write_text(f"FROM widget:1@sha256:{digest}\n")
+            self.gate.ROOT = root
+            try:
+                with self.assertRaises(SystemExit):
+                    self.gate.image_pins()
+            finally:
+                self.gate.ROOT = ROOT
+
+
+class DocLinkTests(unittest.TestCase):
+    """A relative link in a document is a promise about a file, and files and headings move.
+
+    Two links in `docs/verification.md` were written root-relative
+    (`[interface drift absorption](docs/mcp-compatibility.md)`) from inside `docs/`, so every
+    reader following them resolved `docs/docs/mcp-compatibility.md`; every other link in this
+    repository is same-directory. Anchored links are resolved against the target's headings,
+    because renaming a heading silently unlinks a cross-reference without touching either side of
+    it, which no other guard here would notice.
+    """
+
+    LINK = re.compile(r"\]\(([^)\s]+)\)")
+
+    def slug(self, heading: str) -> str:
+        return re.sub(r"[^a-z0-9 -]", "", heading.lower()).replace(" ", "-")
+
+    def headings(self, path: Path) -> set:
+        return {self.slug(line.lstrip("#").strip())
+                for line in path.read_text(encoding="utf-8", errors="replace").splitlines()
+                if re.match(r"^#{1,6}\s", line)}
+
+    def label(self, path: Path) -> str:
+        try:
+            return str(path.relative_to(ROOT))
+        except ValueError:
+            return str(path)
+
+    def broken(self, docs) -> list:
+        problems = []
+        for doc in docs:
+            for number, line in enumerate(
+                    doc.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                for match in self.LINK.finditer(line):
+                    target = match.group(1)
+                    if target.startswith(("http://", "https://", "mailto:")):
+                        continue
+                    path, _, anchor = target.partition("#")
+                    resolved = (doc.parent / path).resolve() if path else doc.resolve()
+                    if not resolved.exists():
+                        problems.append(f"{self.label(doc)}:{number}: {target} (no such file)")
+                    elif anchor and resolved.suffix == ".md" \
+                            and anchor not in self.headings(resolved):
+                        problems.append(f"{self.label(doc)}:{number}: {target} (no such heading)")
+        return problems
+
+    def test_every_relative_link_in_a_document_resolves(self):
+        docs = tracked_files(".md")
+        self.assertTrue(docs, "no markdown is tracked; the document set changed shape")
+        self.assertEqual(self.broken(docs), [], "\n".join(self.broken(docs)))
+
+    def test_the_scan_actually_finds_a_broken_link(self):
+        """Without this, a scan narrowed by one bad `startswith` would certify everything."""
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = Path(tmp) / "a.md"
+            doc.write_text("[gone](missing.md)\n[section](#nope)\n[ok](b.md)\n", encoding="utf-8")
+            (Path(tmp) / "b.md").write_text("## Keep me\n", encoding="utf-8")
+            found = self.broken([doc])
+        self.assertEqual(len(found), 2, found)
+        self.assertTrue(any("missing.md" in f for f in found), found)
+        self.assertTrue(any("#nope" in f for f in found), found)
+
+    def test_an_unchanged_heading_still_resolves(self):
+        """The companion half of the previous case: the scan must not fire on good links."""
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "b.md").write_text("## Keep me\n", encoding="utf-8")
+            doc = Path(tmp) / "a.md"
+            doc.write_text("[fine](b.md#keep-me)\n", encoding="utf-8")
+            self.assertEqual(self.broken([doc]), [])
+
+
+class ProxyEnvironmentIsReachableTests(unittest.TestCase):
+    """A setting the proxy reads is only a setting if something can hand it to the container.
+
+    Three local-engine knobs -- the progress lease, the dispatch ceiling, and the hang-observation
+    count -- were read by `model_proxy.py`, documented as armed from native measurement, and named
+    by no compose file, no launcher script and no generated environment. The container therefore
+    could not receive them, which made "arm it from evidence" an instruction with no path. Every
+    other `MODEL_PROXY_*` the proxy reads is transported, so the family is worth the check.
+    """
+
+    READ = re.compile(r'"(MODEL_PROXY_[A-Z0-9_]+)"')
+
+    def read_by_proxy(self) -> set:
+        text = (ROOT / "proxy" / "model_proxy.py").read_text(encoding="utf-8", errors="replace")
+        return set(self.READ.findall(text))
+
+    def setters(self) -> str:
+        """Everything outside the proxy that could name the variable: compose, launcher, scripts."""
+        paths = [p for p in tracked_files(".py", ".sh", ".yaml", ".yml", ".toml", ".json")
+                 if p.name != "model_proxy.py" and "proxy" not in p.parts]
+        return "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in paths)
+
+    def test_every_proxy_setting_is_reachable_from_outside(self):
+        names = self.read_by_proxy()
+        # Guards the guard: a pattern that stopped matching would make the comparison below pass
+        # over an empty set.
+        self.assertGreaterEqual(len(names), 20, f"only {len(names)} reads matched")
+        available = self.setters()
+        missing = sorted(name for name in names if name not in available)
+        self.assertEqual(missing, [],
+                         "read by the proxy, set by nothing: " + ", ".join(missing))
+
+
 class ComposeFallbackMatchesCodeFallbackTests(unittest.TestCase):
     """The number in ``compose.yaml`` is what a container gets, and the number in Python is what
     every other run gets. Diverging them means the suite and a manual start exercise a bound

@@ -1,6 +1,6 @@
 """Rendering a cell grid to a terminal, and back again.
 
-The grid model in ``canvas.py`` is the approved spec; this module is the only thing that
+The grid model in ``ui.grid.canvas`` is the approved spec; this module is the only thing that
 knows how a grid becomes bytes on a terminal. It exists as a separate file so the
 round trip can be tested: :func:`vm` reconstructs a grid from the bytes this module
 emits, which is what lets ``tests/test_dashboard_board.py`` assert that the terminal

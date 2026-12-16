@@ -74,14 +74,14 @@ Most MCP interface drift never reaches this table, because the launcher absorbs 
 a fingerprint that moved, a tool name the server added, or the first sight of a hosted
 server with no reviewed entry is recorded in
 `/home/agent/.local/mcp-drift.json`, printed once as an `ABSORB` line, and never
-raised again. See [interface drift absorption](docs/mcp-compatibility.md). Absorption
+raised again. See [interface drift absorption](mcp-compatibility.md). Absorption
 is safe because hosted servers state explicit `enabledTools`, so an added name cannot
 reach a session; what the manifest gates is nothing but memory.
 
 What survives into the `contract` class is what no baseline edit can fix: a tool the
 configuration names that the server stopped publishing, or an authentication profile
 that no longer matches the configuration. It stays a finding because the remedy is
-[Reviewing an update](docs/mcp-compatibility.md#reviewing-an-update): read the
+[Reviewing an update](mcp-compatibility.md#reviewing-an-update): read the
 changed names, review the interface, update the contract with its review date, run
 `python3 scripts/check_mcp_contracts.py`, commit, restart. Restarting the server
 would have it publish the same interface again, and refreshing a reviewed contract
@@ -104,7 +104,10 @@ a `reason`, and an `expires` date, in the same shape as
 not honoured and says so on the terminal, so a suppression cannot outlive its
 reason or silence a service by typo. It quiets the message only: the report still
 carries the failing verdict, and the launcher still attempts whatever repair it
-owns for that name.
+owns for that name. Editing it takes one restart for both readers, not two: the
+agent container holds no bind of the harness root, so what
+`tools/check_notice.py` honours is the copy staged into the read-only runtime
+assets beside `mcp.json` and `mcp-contracts.json` during assembly.
 
 ### What the session is told
 

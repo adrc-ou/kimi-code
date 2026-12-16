@@ -143,9 +143,6 @@ class Canvas:
             return
         self.g[y][x] = (ch, fg, mix(bg, colour, over if over is not None else .5))
 
-    def fill(self, x, y, w, h, bg):
-        self.rect(x, y, w, h, bg=bg)
-
     def rect(self, x, y, w, h, fg=None, bg=None):
         bx, by, bw, bh = self.bnd
         if x < bx or x + w > bx + bw or y < by or y + h > by + bh:

@@ -29,12 +29,23 @@ jobs:
       # an import error, which takes the whole discover step down, so the pin belongs here where
       # the suite's other non-stdlib import is already named.
       - run: pip install -r proxy/requirements.in PyYAML==6.0.3 ruff==0.13.2
-      - run: |
+      # Both suites build stub executables under `$TMPDIR` and drive them through PATH -- the
+      # ComfyUI compatibility probe stubs `uname` and `nvidia-smi` this way, and the launcher tests
+      # stub the whole CLI. A runner image whose /tmp is mounted noexec therefore does not merely
+      # skip those cases: nine ComfyUI tests fail outright with exit 126, which reads as a code
+      # regression in a module that was not touched. Run the suites from an explicitly executable
+      # directory so the fixture path is exercised here rather than left to the image's defaults.
+      - name: Run the core and module test suites
+        env:
+          TMPDIR: ${{ runner.temp }}/exec-tmp
+        run: |
+          mkdir -p "$TMPDIR"
           python -m unittest discover -s tests -v
           for suite in modules/*/tests; do
             [ ! -d "$suite" ] || python -m unittest discover -s "$suite" -v
           done
-      # 19 of the launcher tests skip whenever TMPDIR is on a noexec filesystem, and a skipped test
+      # 28 of the launcher tests skip whenever TMPDIR is on a noexec filesystem (measured: the same
+      # 45-test file runs with zero skips under an executable TMPDIR), and a skipped test
       # that would have caught a P1 is the most expensive kind of green: that is exactly how a
       # launcher fixture missing a shared module stayed invisible on Linux while it failed on
       # macOS. Run them from an explicitly executable directory and require the full count.
