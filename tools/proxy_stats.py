@@ -6,6 +6,12 @@ kimi-agent python3 ... --report /tmp/x.json`` and then ``cp`` out), because the 
 published to the host and ``tools/compose_hygiene.py`` keeps it that way. This file is staged into
 ``/opt/kimi-runtime/tools`` alongside ``check_services.py``.
 
+Anything already inside that network -- including this stack's own agent container -- can run it
+without the ``exec``/``cp`` pair, since both endpoints answer there. ``--watch`` is the mode that
+does that: one process that keeps the report current is the writer the board's one-second poll
+needs, and it is what the launcher will own once the dashboard rides on ``start.sh``. Without a
+writer the board still works, it just reports the last moment somebody probed.
+
 Two endpoints, one report: ``/healthz`` for what is in force and ``/inflight`` for what is being
 served under it. They stay separate on the wire -- a healthcheck has no use for a per-request table
 -- and are folded together here so the board has one file to watch rather than two to reconcile.
@@ -22,6 +28,7 @@ import argparse
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -34,7 +41,8 @@ TIMEOUT_SECONDS = 2.0
 #: notices until it matters (M26).
 WANTED = (
     "status", "policy_enforced", "agent_lane", "subagent_limit", "providers", "lanes",
-    "stats", "image_eviction", "recovery", "engines", "counters", "usage_reporting_supported",
+    "stats", "image_eviction", "recovery", "engines", "counters", "rates",
+    "usage_reporting_supported",
 )
 
 
@@ -91,30 +99,65 @@ def project(payload: dict) -> dict:
     return report
 
 
+def collect(url: str, token: str) -> dict:
+    """One poll of both endpoints, in the shape the board reads.
+
+    Never raises: an endpoint that refuses is reported as a failed poll inside the report, because
+    the board has to be able to tell "the proxy refused" from "the probe never ran", and a nonzero
+    exit with nothing behind it can say neither.
+    """
+    try:
+        payload = fetch(url, token)
+        report = project(payload)
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
+        report = {"ok": False, "error": f"{type(exc).__name__}: {exc}", "missing": list(WANTED)}
+    else:
+        report["ok"] = True
+        attach_inflight(report, inflight_url(url), token)
+    return report
+
+
+def write(report: dict, target: str) -> None:
+    """Publish the report at 0600, atomically, on the assumption that somebody is reading it live.
+
+    The board polls this file on its own clock, so a reader that arrives between truncating the old
+    report and writing the last byte of the new one sees invalid JSON and records a failed poll -- a
+    blind board, caused by a working probe. Creating the file already-private and renaming it over
+    the target is atomic within one filesystem, so a reader sees either the whole previous report or
+    the whole new one.
+    """
+    temporary = f"{target}.tmp"
+    with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600),
+                   "w", encoding="utf-8") as handle:
+        json.dump(report, handle)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, target)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="proxy_stats.py")
     ap.add_argument("--report", required=True, help="path to write, inside the container")
     ap.add_argument("--url", default=DEFAULT_URL)
     ap.add_argument("--token-env", default="", help="name of an env var holding the session token")
+    ap.add_argument("--watch", type=float, default=0.0, metavar="SECONDS",
+                    help="keep running and keep the report current, rewriting it every SECONDS; "
+                         "one second matches the board's own poll, which is the reader this probe "
+                         "exists to serve -- slower repeats a stale reading as if it were current, "
+                         "faster costs two requests for each column the plot can draw")
     args = ap.parse_args(argv)
     token = os.environ.get(args.token_env, "") if args.token_env else ""
 
     try:
-        payload = fetch(args.url, token)
-        report = project(payload)
-    except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
-        # Written as a report rather than as a nonzero exit with nothing behind it: the board needs
-        # to distinguish "the proxy refused" from "the probe never ran", and an empty file cannot.
-        report = {"ok": False, "error": f"{type(exc).__name__}: {exc}", "missing": list(WANTED)}
-    else:
-        report["ok"] = True
-        attach_inflight(report, inflight_url(args.url), token)
-
-    target = args.report
-    with open(target, "w", encoding="utf-8") as handle:
-        json.dump(report, handle)
-    os.chmod(target, 0o600)
-    return 0
+        while True:
+            write(collect(args.url, token), args.report)
+            if args.watch <= 0:
+                return 0
+            time.sleep(args.watch)
+    except KeyboardInterrupt:
+        # The launcher owns this process's lifetime, and stopping it is how that lifetime ends. A
+        # one-shot probe has no such case, which is why the handler belongs to `--watch` alone.
+        return 0
 
 
 if __name__ == "__main__":

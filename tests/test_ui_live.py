@@ -350,5 +350,158 @@ class TheSessionFoldsAlongsideTheProxy(unittest.TestCase):
                       {a.alarm_id for a in board.model.alarms},
                       "a source nobody folds for was accepted without saying so")
 
+class TheBoardSamplesItsOwnHistory(unittest.TestCase):
+    """The two plots are the only part of the board that moves with elapsed time.
+
+    No reply can contain a ten-minute curve -- `/healthz` answers what is true *now*, and the
+    history is whatever the board remembered of the answers it has already had. These tests hold the
+    clock, so the interval being asserted is the one named in the test and not the one the machine
+    happened to take, and the boundary that matters (`SAMPLE_DT`, the width of one plotted column)
+    is tested on both sides.
+    """
+
+    def setUp(self):
+        self._report = json.loads((FIXTURES / "proxy_report_captured.json").read_text())
+        self.now = {"t": 100.0}
+
+    def board(self):
+        return live.LiveBoard((), clock=lambda: self.now["t"])
+
+    def report(self, **totals):
+        """The captured bytes, with the registry's lifetime totals retold."""
+        doc = json.loads(json.dumps(self._report))
+        doc["inflight"]["totals"].update(totals)
+        return doc
+
+    def poll(self, board, doc):
+        return board.apply(Reading(source="proxy", ok=True, value=doc))
+
+    def test_the_first_reading_is_recorded_once(self):
+        board = self.board()
+        self.poll(board, self.report())
+        self.assertEqual(len(board.model.samples), 1)
+        sample = board.model.samples[0]
+        self.assertEqual(sample.reserved, board.model.pool.reserved)
+        self.assertEqual(sample.rate_used, board.model.pool.rate_used)
+        # Nothing precedes it, so there is no interval to divide by: the first rate is `None`,
+        # which the chart draws as blank. A zero here would be a reading of a quiet pool, and the
+        # board has not observed one yet.
+        self.assertIsNone(sample.tokens_per_second)
+
+    def test_a_second_poll_inside_one_column_records_nothing_and_paints_nothing(self):
+        """Sampling faster than the graph can show is the bug this cadence exists to refuse."""
+        board = self.board()
+        self.poll(board, self.report())
+        self.now["t"] += dashboard.SAMPLE_DT - 0.001
+        self.assertEqual(self.poll(board, self.report()), "none")
+        self.assertEqual(len(board.model.samples), 1)
+
+    def test_crossing_into_the_next_column_repaints_even_with_nothing_else_changed(self):
+        """Time alone moves a plot, so a fold that answers `none` here would freeze the curve.
+
+        This is the property the deleted twenty-second idle timer used to buy by force, and the
+        reason the answer is `paint` rather than a repaint of everything: the counters did not move,
+        one column's worth of history did.
+        """
+        board = self.board()
+        self.poll(board, self.report())
+        self.now["t"] += dashboard.SAMPLE_DT
+        self.assertEqual(self.poll(board, self.report()), "paint")
+        self.assertEqual(len(board.model.samples), 2)
+
+    def test_the_speed_is_the_counter_differential_over_the_interval_that_elapsed(self):
+        board = self.board()
+        self.poll(board, self.report(output_tokens=0))
+        self.now["t"] += 5.0
+        self.poll(board, self.report(output_tokens=1000))
+        self.assertAlmostEqual(board.model.samples[-1].tokens_per_second, 200.0)
+
+    def test_a_counter_that_did_not_move_is_an_idle_interval_not_a_spurious_zero_speed(self):
+        board = self.board()
+        self.poll(board, self.report(output_tokens=1000))
+        self.now["t"] += dashboard.SAMPLE_DT
+        self.poll(board, self.report(output_tokens=1000))
+        self.assertEqual(board.model.samples[-1].tokens_per_second, 0.0)
+
+    def test_a_restarted_proxy_resets_the_baseline_rather_than_running_backwards(self):
+        """The counter is cumulative and the process that owns it can die.
+
+        Differencing without the clamp would report a collapse of 200 tokens per second for the
+        interval, and the throughput plot would draw the largest spike of the session at the exact
+        moment the least can be said.
+        """
+        board = self.board()
+        self.poll(board, self.report(output_tokens=500_000))
+        self.now["t"] += dashboard.SAMPLE_DT
+        self.poll(board, self.report(output_tokens=10))
+        self.assertEqual(board.model.samples[-1].tokens_per_second, 0.0)
+
+    def test_a_plan_that_reports_no_tokens_leaves_the_rate_unmeasured(self):
+        """A proxy predating the counter is not a pool that generated nothing.
+
+        The captured fixture is that case -- it holds the four tallies the endpoint has always
+        carried and none of the token pair -- so this asserts the plot's input stays `None` rather
+        than collapsing into a flat zero line that looks like an idle session for ten minutes.
+        """
+        board = self.board()
+        self.poll(board, self.report())
+        self.now["t"] += dashboard.SAMPLE_DT
+        self.poll(board, self.report())
+        self.assertIsNone(board.model.samples[-1].tokens_per_second)
+        self.assertIsNone(board.model.samples[-1].output_tokens)
+
+    def test_the_age_of_an_alarm_survives_the_poll_that_repeats_it(self):
+        """The regression the token tallies exposed.
+
+        An outstanding alarm is re-derived on every poll, and if the merge rebuilds it from the
+        cleared list the operator's `8s ago` column restarts at `0s ago` once a second -- and the
+        changed tuple makes an unchanged board repaint forever. Both halves matter: this asserts the
+        age holds *and* that the fold answers `none`.
+        """
+        board = self.board()
+        self.poll(board, self.report())
+        first = board.model.alarms[0].first_seen
+        self.assertTrue(first)
+        self.now["t"] += 30.0
+        self.assertEqual(self.poll(board, self.report()), "paint")   # a column advanced
+        self.now["t"] += 0.1
+        self.assertEqual(self.poll(board, self.report()), "none")
+        self.assertEqual(board.model.alarms[0].first_seen, first)
+
+    def test_a_blind_board_keeps_the_age_of_its_own_complaint(self):
+        board = self.board()
+        board.apply(Reading(source="proxy", ok=False, error="connection refused"))
+        first = board.model.alarms[0].first_seen
+        self.now["t"] += 30.0
+        board.apply(Reading(source="proxy", ok=False, error="connection refused"))
+        self.assertEqual(board.model.alarms[0].first_seen, first)
+
+    def test_a_poll_that_did_not_answer_records_no_history(self):
+        """Blank beats flat: continuing the trace through an outage claims the pool sat still."""
+        board = self.board()
+        self.poll(board, self.report())
+        self.now["t"] += 60.0
+        board.apply(Reading(source="proxy", ok=False, error="connection refused"))
+        self.assertEqual(len(board.model.samples), 1)
+
+    def test_a_source_that_reports_no_pool_figures_advances_no_plot(self):
+        board = self.board()
+        self.poll(board, self.report())
+        self.now["t"] += 60.0
+        board.apply(Reading(source="compose", ok=True, value=()))
+        self.assertEqual(len(board.model.samples), 1)
+
+    def test_the_history_is_bounded(self):
+        """A board polled for eight hours holds one window, not every reading it has ever had."""
+        board = self.board()
+        self.poll(board, self.report())
+        for _ in range(dashboard.SAMPLE_LIMIT * 3):
+            self.now["t"] += dashboard.SAMPLE_DT
+            self.poll(board, self.report())
+        self.assertEqual(len(board.model.samples), dashboard.SAMPLE_LIMIT)
+        self.assertEqual(board.model.samples[0].at, self.now["t"] - dashboard.SAMPLE_DT
+                         * (dashboard.SAMPLE_LIMIT - 1))
+
+
 if __name__ == "__main__":
     unittest.main()

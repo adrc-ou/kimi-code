@@ -86,8 +86,33 @@ class PoolFacts:
 
     budget: int
     reserved: int
-    concurrent_limit: int = 16
+    #: Zero, not a plausible default, for every limit here: a ceiling the proxy did not report has
+    #: no number to show, and the cards omit the figure rather than printing one invented for it.
+    concurrent_limit: int = 0
     estimated: bool = False
+    #: The rolling output-token rate window the pool is *also* metered by, and what is committed to
+    #: it right now. A separate allowance in a separate unit from `budget` -- that one counts tokens
+    #: in flight, this one counts tokens per minute -- which is why it is two pairs of numbers
+    #: on one card rather than one gauge. Zero means the plan declares no such counter, which
+    #: the painter has to be able to tell apart from a window that is genuinely empty.
+    rate_capacity: int = 0
+    rate_used: int = 0
+    #: The context counter's own tallies. `budget` and `reserved` above are the money figures; these
+    #: are the queue behind them, and they come from the same gate so the meters beside the pool
+    #: gauge cannot disagree with it. `subagent_limit` is the ceiling the tightest provider rule
+    #: sets, and `exclusive_at` the price at which a request runs alone -- both policy figures the
+    #: card states as numbers, so both are read rather than asserted.
+    active: int = 0
+    waiting: int = 0
+    active_subagents: int = 0
+    subagent_limit: int = 0
+    exclusive_at: int = 0
+    #: How many enforcement counters the lanes declare, and how many of those the proxy actually
+    #: reported. The card prints them as "counters 2/2" because the pair is the fact: a board that
+    #: printed only the number it read cannot tell the operator that a counter went missing, which
+    #: is the one thing that would explain why a full-looking gauge is not full.
+    counters_declared: int = 0
+    counters_reported: int = 0
 
     @property
     def percentage(self) -> float:
@@ -96,6 +121,48 @@ class PoolFacts:
     @property
     def headroom(self) -> int:
         return max(0, self.budget - self.reserved)
+
+
+@dataclasses.dataclass(frozen=True)
+class Sample:
+    """One observation of the pool, taken at the instant a source answered.
+
+    Samples are the board's own history, not the proxy's: `/healthz` reports what is true now, and a
+    ten-minute plot cannot be recovered from a sequence of nows that nobody wrote down. Each one
+    therefore carries the clock reading it was taken at, so the chart can place it on a *time* axis
+    rather than assume polls were evenly spaced -- they are not, because a failing source backs off.
+
+    `output_tokens` is the cumulative counter the proxy reported, kept alongside the rate derived
+    from it so the next sample has something to difference against, and so a restart that resets the
+    counter is visible as a reset rather than painted as a negative speed.
+    """
+
+    at: float
+    reserved: int
+    rate_used: int
+    #: The cumulative token counter as reported, or None when the proxy does not name it. Kept
+    #: rather than folded into the rate because the next sample has to difference against it, and a
+    #: value that was never reported has no successor -- guessing zero here would both freeze the
+    #: plot and then spike when the real counter first arrived.
+    output_tokens: int | None
+    #: Tokens per second across the interval that ended at `at`, or None when the interval cannot be
+    #: measured. A chart draws None as blank, which is the truth about a plan with no token source;
+    #: a zero would be a reading.
+    tokens_per_second: float | None
+
+
+#: The board records one sample per plotted column, not one per poll. Polling faster cannot show
+#: anything: the ten-minute axis is drawn at 240 points, so a column is 2.5 s wide, and at 160x48
+#: the plot itself is ~40 cells, which averages ~15 s of samples into one painted pixel row. Two and
+#: a half seconds is therefore the finest cadence the graph can express, and keeping samples at that
+#: spacing is what lets `apply` answer `none` -- and paint nothing -- between them (M10's rule that
+#: an interval must state its reason, M5's that a tick is not a change).
+SAMPLE_DT = 2.5
+#: One window's worth: 240 columns at that spacing is the axis's own ten minutes, exactly. The model
+#: deliberately holds no more than the chart can plot, because the window the axis claims is the
+#: chart's business (it is restated as `SERIES_WINDOW` beside the marks it has to agree with) and a
+#: second, longer memory in the model would be a second answer to "over what span?".
+SAMPLE_LIMIT = 240
 
 
 @dataclasses.dataclass(frozen=True)
@@ -259,7 +326,15 @@ class DashboardModel:
     modules: Mapping[str, Mapping[str, Any]] = dataclasses.field(default_factory=dict)
     session: SessionFacts | None = None
     totals: Mapping[str, int] = dataclasses.field(default_factory=dict)
+    #: The proxy's own `stats` block, passed through with its names intact. It is a report of
+    #: counters, not board state, and the card that shows "rate waits 12" shows the proxy's number
+    #: for that phrase -- copying it here rather than picking out three fields keeps a renamed
+    #: counter visible as a missing one instead of quietly becoming a zero (M26).
+    stats: Mapping[str, int] = dataclasses.field(default_factory=dict)
     latency: Mapping[str, float] = dataclasses.field(default_factory=dict)
+    #: The board's own recent history, oldest first. Appended by the fold, never by a source: a
+    #: source answers "what is true", and only the loop knows *when* it last asked.
+    samples: tuple[Sample, ...] = ()
 
     # -- derivations the view is allowed to ask for ------------------------------------
     @property

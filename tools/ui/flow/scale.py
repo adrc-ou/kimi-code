@@ -59,6 +59,11 @@ def resample(data, n, mode="mean"):
     bucket lifts each column to its own local peak, and a smooth series then draws
     as a staircase of plateaus instead of a profile. ``mode="max"`` stays available
     for a series where the column *is* the worst case (latency, queue depth).
+
+    A bucket whose samples are all ``None`` comes back ``None`` rather than as zero. The left-hand
+    padding is only half of the blank case: a live series is time-anchored, so a source that backed
+    off or had not been polled yet leaves a gap in the *middle* of the data, and averaging a
+    no-observation bucket into a number is how a chart invents an idle interval.
     """
     if n <= 0:
         return []
@@ -68,9 +73,44 @@ def resample(data, n, mode="mean"):
     out = []
     for i in range(n):
         lo = int(i * step)
-        bucket = data[lo:max(int((i + 1) * step), lo + 1)]
-        out.append(max(bucket) if mode == "max" else sum(bucket) / len(bucket))
+        bucket = [value for value in data[lo:max(int((i + 1) * step), lo + 1)]
+                  if value is not None]
+        if not bucket:
+            out.append(None)
+        else:
+            out.append(max(bucket) if mode == "max" else sum(bucket) / len(bucket))
     return out
+
+
+def bucket(pairs, at, window, points):
+    """Time-anchored resampling: the mean of every sample inside each column, right edge at ``at``.
+
+    ``pairs`` is a sequence of ``(instant, value)`` on the same monotonic clock as ``at``. This is
+    ``resample``'s job for data whose spacing is not guaranteed: ``resample`` divides by *index*,
+    which is correct for a fixed-cadence array and quietly wrong for a polled one -- a thirty-second
+    gap while a source backed off would be squeezed into the columns of a one-second poll, sliding
+    the whole trace left of where it happened. Here a column owns ``window/points`` seconds, and a
+    column with no sample in it is ``None``, which the chart already draws as blank rather than
+    zero.
+    """
+    if points <= 0 or window <= 0:
+        return []
+    start = at - window
+    width = window / points
+    totals = [0.0] * points
+    counts = [0] * points
+    for instant, value in pairs:
+        if value is None:
+            # A figure that was never measured is not an observation of zero, and counting it as one
+            # would both fill the column and pull its mean down.
+            continue
+        if not start <= instant <= at:
+            continue
+        index = min(int((instant - start) / width), points - 1)
+        totals[index] += value
+        counts[index] += 1
+    return [None if not count else totals[index] / count
+            for index, count in enumerate(counts)]
 
 
 def percentile(values, p):

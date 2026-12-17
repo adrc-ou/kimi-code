@@ -122,21 +122,34 @@ class SecretsDoNotReachTheModel(unittest.TestCase):
 
 
 class AbsenceIsNotZero(unittest.TestCase):
-    def test_a_missing_counter_degrades_to_zero_and_says_nothing(self):
-        """The honest current behaviour, pinned so a change here is a decision and not a drift.
+    def test_a_counter_that_lost_its_budget_key_says_so(self):
+        """Key-level absence, which used to be the gap and is now the rule.
 
-        `merge_facts` reports *field* absences (the projector's `missing` list), not missing counter
-        keys -- so a payload whose context counter has lost `context_budget` yields a budget of 0
-        with no complaint. That is recorded rather than asserted-as-correct: the board must not show
-        "0 of 0" as though it were an accounting fact, and the fix is to surface key-level absence
-        too. Until then this test at least fails loudly if someone starts defaulting it to a number
-        that looks like headroom.
+        `merge_facts` once reported only *field* absences, so a payload whose shared context counter
+        had lost `context_budget` yielded a budget of 0 with no complaint, and the card painted
+        "0 of 0" as though it were an accounting fact. This test pinned that behaviour rather than
+        hiding it; the surface-the-key fix is in, so it now pins the fix, and it still fails if a
+        renamed counter is allowed to degrade into a number that looks like headroom.
         """
         doc = payload()
         del doc["counters"][COUNTER]["context_budget"]
         merged, missing = src.merge_facts(base_model(), doc)
         self.assertEqual(merged.pool.budget, 0)
-        self.assertEqual(missing, (), "no *field* is absent, which is exactly what goes unreported")
+        self.assertIn("counters.context_budget", missing)
+
+    def test_a_counter_that_lost_its_reading_says_so_too(self):
+        """`reserved` is the other half of the gauge, and 0 reserved is a claim of an idle pool."""
+        doc = payload()
+        del doc["counters"][COUNTER]["reserved_context"]
+        _merged, missing = src.merge_facts(base_model(), doc)
+        self.assertIn("counters.reserved_context", missing)
+
+    def test_a_plan_with_no_context_counter_at_all_is_not_blamed_on_a_key(self):
+        """Absence of the whole counter is already reported as the counter; no duplicate name."""
+        doc = payload()
+        doc["counters"] = {}
+        _merged, missing = src.merge_facts(base_model(), doc)
+        self.assertNotIn("counters.context_budget", missing)
 
     def test_the_projector_records_fields_the_payload_lack(self):
         import importlib.util
@@ -327,10 +340,31 @@ class InflightTableReads(unittest.TestCase):
     def test_lifetime_totals_come_across_under_their_own_names(self):
         table = inflight.parse_inflight(
             self.block(self.row(), totals={"admitted": 18, "retried": 2,
+                                          "completed": 15, "failed": 1,
+                                          "output_tokens": 9_100,
+                                          "output_tokens_unmeasured": 3})
+        )
+        self.assertEqual(table.totals,
+                         inflight.RequestTotals(18, 2, 15, 1, 9_100, 3))
+        self.assertEqual(table.missing, ())
+        self.assertEqual(table.totals.as_mapping()["retried"], 2)
+
+    def test_a_tally_the_endpoint_never_named_is_absent_rather_than_zero(self):
+        """A proxy from before the token counter must not be read as a session that made nothing.
+
+        `as_mapping` is what reaches `model.totals`, so the names it leaves out are the names the
+        card then declines to print -- and `missing` carries them to the operator as a disagreement
+        between the two revisions, which is what it is.
+        """
+        table = inflight.parse_inflight(
+            self.block(self.row(), totals={"admitted": 18, "retried": 2,
                                           "completed": 15, "failed": 1})
         )
-        self.assertEqual(table.totals, inflight.RequestTotals(18, 2, 15, 1))
-        self.assertEqual(table.totals.as_mapping()["retried"], 2)
+        self.assertEqual(table.totals.absent,
+                         ("output_tokens", "output_tokens_unmeasured"))
+        self.assertNotIn("output_tokens", table.totals.as_mapping())
+        self.assertIn("inflight.totals.output_tokens", table.missing)
+        self.assertEqual(table.totals.as_mapping()["admitted"], 18)
 
     def test_a_table_that_arrives_replaces_the_one_the_model_had(self):
         from ui.model.dashboard import CorrelationKey, InFlight
@@ -383,6 +417,17 @@ class TheCounterVocabularyIsTheRealOne(unittest.TestCase):
             for flat in ("context:budget", "context:reserved", "concurrent_limit",
                          "active:long", "queued:long", "limit:long", "context:estimated"):
                 self.assertNotIn(flat, counters, f"the fictional name {flat} came back")
+
+    def test_a_counter_that_published_no_request_limit_answers_zero(self):
+        """The concurrency ceiling is read, never assumed.
+
+        `parse_pool` used to fall back to 16, which was harmless while nothing printed it -- and
+        then the card grew a `requests n/16` meter, at which point the fallback became a limit the
+        board invented for a provider that had stated none. Zero means the meter is omitted.
+        """
+        doc = payload()
+        del doc["counters"][COUNTER]["request_limit"]
+        self.assertEqual(src.parse_pool(doc).concurrent_limit, 0)
 
     def test_the_scenario_fixture_uses_the_live_vocabulary_exactly(self):
         """Same keys, not merely the same shape -- a renamed field must fail here first."""

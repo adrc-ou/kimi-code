@@ -20,7 +20,7 @@ import os
 import pathlib
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 # The colour, character and drawing truth this board paints with lives in ``tools/ui``, and this
 # tree is entered by running ``app.py`` from its own directory, so ``tools/`` has to be on the path
@@ -60,10 +60,11 @@ from ui.chroma.tokens import (  # noqa: E402
 )
 from ui.figure import figlet_number  # noqa: E402
 from ui.flow.columns import Column, cells, cells_fit, even_widths, longest  # noqa: E402
+from ui.flow.scale import bucket  # noqa: E402
 from ui.glyph.width import run_width  # noqa: E402
 from ui.grid import region  # noqa: E402
 from ui.grid.canvas import Canvas  # noqa: E402
-from ui.model.dashboard import EvictionFacts  # noqa: E402
+from ui.model.dashboard import EvictionFacts, PoolFacts  # noqa: E402
 from ui.shell.keymap import legend_rows  # noqa: E402
 from ui.widget.calm import CALM, calm_frame  # noqa: E402
 from ui.widget.chart import area_chart  # noqa: E402
@@ -116,6 +117,13 @@ KEYS = tuple(tuple(row) for row in legend_rows())
 # Cards in one band reserve the same number of rows below their plot, so the two
 # charts share a baseline instead of each floating at its own height.
 CHART_RESERVE = 6
+# The two plots share one axis: ten minutes across 240 points, which is the 2.5 s column the model
+# samples at (`ui.model.dashboard.SAMPLE_DT`), so the board records history at exactly the rate the
+# graph can show it. Stated here rather than taken from the length of the fixture arrays, because
+# those arrays are the mockup's *data*: a live board has to plot the same window whether or not the
+# picture it was modelled on happens to hold 240 samples today.
+SERIES_WINDOW = 600.0
+SERIES_POINTS = 240
 # Smoothed: a real workload has few samples per column, so a mock that jitters
 # every column reads as a barcode instead of a trend.
 RATE_SERIES = history(240, 150, 96, .18, 1.1, spike=(.72, 150))
@@ -159,9 +167,12 @@ CAP_FRAC = .681          # share of the in-flight pool reserved right now
 BAR_MODE = "channel"
 BAR_COLS = {"channel": 8, "bar": 8, "numbers": 13}
 CALM_INK = GRN           # the colour of a calm mark: state, not the card's identity
+# The share column is each lane's slice of the *shared* pool, so these three add up to the 68.1%
+# CAPACITY reports -- which is the only reason the number is worth a column. They used to read
+# 27.9% and 33.2%, being two rows divided by their own lane ceiling and one by the pool.
 LANES = [("primary", "0", "0", "262,144", "0.0%", 16),
-         ("long", "2", "2", "965,536", "27.9%", 16),
-         ("subagent", "5", "3", "66,500 ea", "33.2%", 16)]
+         ("long", "2", "2", "965,536", "52.4%", 16),
+         ("subagent", "5", "3", "66,500 ea", "15.7%", 16)]
 
 # ----------------------------------------------------------------------- props --
 
@@ -199,16 +210,49 @@ class BoardProps:
     calm_ink: str
     images: object
     token: str = TOKEN_TEXT
-    #: (reserved, budget) in tokens. The card used to hold the budget as a literal and rebuild the
-    #: reserved figure by multiplying the fraction back out, so a live board polling a different
-    #: allowance printed the mock's number beside a correct percentage -- two claims in one border
-    #: that only agreed on the fixture. The pair is carried so neither half is derived from the
-    #: other, and so `round()` cannot quietly move the last digit.
-    capacity: tuple = ()
+    #: The shared allowance, its rate window, and the queue tallies behind them -- the model's own
+    #: `PoolFacts`, quoted by both cards that display them.
+    #:
+    #: This replaced a `(reserved, budget)` pair plus each card's own copy of the budget. CAPACITY
+    #: used to hold the budget as a literal and rebuild the reserved figure by multiplying the
+    #: fraction back out, so a live board polling a different allowance printed the mock's number
+    #: beside a correct percentage: two claims in one border that agreed only on the fixture. The
+    #: meters under the plot, the counter tally, the subagent ceiling and the price at which a
+    #: request runs alone are all views of this one value for the same reason, and the mock picture
+    #: builds a `PoolFacts` too, so both paths exercise the same type.
+    pool: object = None
     #: (name, healthy, age). The mock picture is six containers, all passing, with the one-shot
     #: state-initialiser drawn faintly; a live board replaces the whole list with what Compose and
     #: the proxy reported, and the counts above are derived from it rather than restated.
     services: tuple = ()
+    #: Lifetime request tallies from the in-flight registry, and the proxy's own `stats` block, both
+    #: under the names the proxy uses. Kept as mappings rather than unpacked into fields so that a
+    #: renamed counter arrives as a missing key -- which the card can report -- instead of as the
+    #: zero that `dict.get` would hand out silently (M26).
+    totals: dict = field(default_factory=dict)
+    stats: dict = field(default_factory=dict)
+    #: Tokens per second at the right edge of the throughput plot, with its peak and mean across the
+    #: window the axis shows. Three readings of one series, so the headline cannot disagree with the
+    #: curve two cells below it. `None` means the plan carries no token counter at all, which the
+    #: card paints as no numeral rather than as `0.0` -- an unmeasured rate is not an idle one.
+    tok_rate: float | None = None
+    tok_peak: float | None = None
+    tok_avg: float | None = None
+    #: `(lane, tokens held)` for the reserved meters, which the painter divides by `pool.budget`.
+    #: Held-per-lane and budget are separate because the denominator is the shared allowance for
+    #: every row: three lanes hold one pool between them, so dividing each row by that pool
+    #: makes the three shares sum to the single percentage CAPACITY reports two cards away, while
+    #: dividing by a lane's own ceiling would let a subagent read 145% against a total nobody
+    #: can see.
+    #: Carrying the denominator here too was a third copy of the budget. See §8 of
+    #: docs/dashboard-architecture.md.
+    lane_held: tuple = ()
+    #: Whether any request right now is being served against an otherwise empty counter.
+    running_alone: bool = False
+    #: Which lane this session's main agent opened on, from the launcher's own designation. The
+    #: LANES footer names it because "agent opens on long" is the sentence that explains why the
+    #: row above is the wide one, and the mock picture's copy of it must not outlive the fact.
+    agent_lane: str = "long"
 
 
 
@@ -357,27 +401,51 @@ def props_from_model(model, at: float | None = None) -> BoardProps:
     placeholder is pending work or finished work.
     """
     fixtures = props_from_fixtures()
+    instant = at if at is not None else time.monotonic()
+    pool = model.pool
+    held = model.lane_held()
+    ordered = sorted(model.lanes.values(), key=lambda item: item.name)
     lanes = tuple(
         (lane.name, str(lane.active), str(lane.queued), f"{lane.reservation:,}",
-         f"{(lane.reservation / lane.context * 100.0) if lane.context else 0.0:.1f}%", lane.limit)
-        for lane in sorted(model.lanes.values(), key=lambda item: item.name))
+         f"{(held.get(lane.name, 0) / pool.budget * 100.0) if pool.budget else 0.0:.1f}%",
+         lane.limit)
+        for lane in ordered)
+    # Both plots come from the board's own history, bucketed by *time*: a source that backed off
+    # leaves a blank column where nobody polled, rather than sliding the whole trace left, and a
+    # board younger than the axis shows only the slice of the window it has actually observed.
+    rate_series = tuple(bucket(((s.at, s.reserved / 1000.0) for s in model.samples),
+                               at=instant, window=SERIES_WINDOW, points=SERIES_POINTS))
+    token_series = tuple(bucket(((s.at, s.tokens_per_second) for s in model.samples),
+                                at=instant, window=SERIES_WINDOW, points=SERIES_POINTS))
+    recent = [s.tokens_per_second for s in model.samples
+              if s.at >= instant - SERIES_WINDOW and s.tokens_per_second is not None]
     return dataclasses.replace(
         fixtures,
-        capacity_frac=(model.pool.reserved / model.pool.budget) if model.pool.budget else 0.0,
+        capacity_frac=(pool.reserved / pool.budget) if pool.budget else 0.0,
+        pool=pool,
         lanes=lanes or fixtures.lanes,
+        lane_held=tuple((lane.name, held.get(lane.name, 0)) for lane in ordered),
+        rate_series=rate_series,
+        token_series=token_series,
+        tok_rate=recent[-1] if recent else None,
+        tok_peak=max(recent) if recent else None,
+        tok_avg=sum(recent) / len(recent) if recent else None,
+        totals=dict(model.totals),
+        stats=dict(model.stats),
+        running_alone=any(row.runs_alone for row in model.requests),
         requests=request_rows(model, at=at),
         alarms=alarm_rows(model, at=at),
         # Only the services some source actually named. A board polling just the proxy shows the
         # policy and any engine, not the six containers Compose would report -- so the list shrinks
         # to what is known rather than back-filling the mockup's roster.
         services=tuple((s.name, s.state == "ok", 0.0) for s in model.services),
-        capacity=(model.pool.reserved, model.pool.budget),
         # The session URL is required content, so it outranks every decorative field on this
         # value: absent a session the mockup's placeholder must not masquerade as a real token.
         token=(model.session.url if model.session and model.session.url
                else fixtures.token),
         images=model.images,
-        # Image counters are the one live figure the throughput card shows today.
+        agent_lane=(model.session.agent_lane if model.session and model.session.agent_lane
+                    else fixtures.agent_lane),
         calm_quiet=fixtures.calm_quiet,
     )
 
@@ -395,17 +463,36 @@ def props_from_fixtures() -> BoardProps:
         bar_cols=dict(BAR_COLS),
         lanes=tuple(LANES),
         alarms=tuple(ALARMS_NOW),
-        capacity=(226_410, 332_500),
         services=tuple((n, True, .12 if n == "state-init" else 0.0) for n in (
             "kimi-agent", "model-proxy", "searxng", "search-adapter",
             "searxng-init", "state-init")),
         calm_art=CALM_ART,
         calm_quiet=CALM_QUIET,
         calm_ink=CALM_INK,
-        # The same numbers the approved picture shows, so the default frame is unchanged and the
-        # live path can be exercised by replacing this one field.
+        # The eviction figures the approved picture shows. This was once the only fact type on props
+        # that the live path also filled, which is why the comment singled it out; every figure
+        # below works the same way now, and the two paths differ only in where the value came from.
         images=EvictionFacts(seen=12, pending=3, evicted=12, forced_rereads=2,
                              bytes_freed=4_100_000),
+        # The approved picture, stated in the same fact types the live path fills.
+        #
+        # One correction is baked in here rather than preserved, because the operator has already
+        # ruled on it (§8 of docs/dashboard-architecture.md): the reserved meters and the share
+        # column used to divide `primary` and `long` by each lane's own ceiling and `subagent` by
+        # the shared pool -- three different claims under one caption. All three now divide the
+        # pool, so the per-lane figures had to become physical: they sum to the 226,410 CAPACITY
+        # reports, and the three shares to its 68.1%. That is the whole point of the change -- the
+        # LANES card can now be added up against the card beside it.
+        pool=PoolFacts(budget=332_500, reserved=226_410, concurrent_limit=16,
+                       rate_capacity=180_000, rate_used=178_200, active=4, waiting=2,
+                       active_subagents=5, subagent_limit=5, exclusive_at=350_000,
+                       counters_declared=3, counters_reported=3),
+        lane_held=(("primary", 0), ("long", 174_210), ("subagent", 52_200)),
+        totals={"admitted": 1284, "retried": 12, "failed": 0,
+                "output_tokens": 3_180_000, "output_tokens_unmeasured": 4},
+        stats={"rate_waits": 12, "guard_rejections": 0, "policy_errors": 0},
+        tok_rate=28.4, tok_peak=61.4, tok_avg=22.1,
+        running_alone=False,
     )
 
 
@@ -561,6 +648,64 @@ def plan(W, H, draining=False, cards=None, bands=None, token=None):
 
 # ---------------------------------------------------------------------- cards --
 
+def _compact(value: int) -> str:
+    """A token count in the width one footer line has for it: 178200 -> "178.2k", 4 -> "4".
+
+    The `.0` is dropped because a limit is read as a shape, not as a measurement: "180k" and
+    "180.0k" say the same thing about how close the window is to gone, and the second costs two
+    columns.
+    """
+    if value < 1000:
+        return f"{value:,}"
+    return f"{value / 1000:.1f}k".replace(".0k", "k")
+
+
+def _pool_meters(p):
+    """The limit meters under the pool plot, built only from counters the plan actually declares.
+
+    A meter is dropped rather than zero-filled when its counter is absent: a plan that meters
+    requests but not tokens per minute has two limits, and painting "out/min 0/0" beside them would
+    claim the board looked and found an empty window when all it knows is that nobody publishes one.
+    """
+    pool = p.pool
+    if pool is None:
+        return ()
+    meters = []
+    if pool.rate_capacity:
+        meters.append(("out/min", pool.rate_used, pool.rate_capacity))
+    if pool.concurrent_limit:
+        meters.append(("requests", pool.active, pool.concurrent_limit))
+    if pool.subagent_limit:
+        meters.append(("subagent", pool.active_subagents, pool.subagent_limit))
+    return tuple(meters)
+
+
+def _capacity_notes(p):
+    """The counter rows under the plot, assembled from what the proxy actually reports.
+
+    Built cell by cell and dropped whole when a name is absent, because "policy errors 0" and "the
+    proxy does not publish policy errors" are two different statements, and only the first of
+    them is safe to paint in a card that has no way to say which one it is (M26).
+    """
+    pool, stats = p.pool, p.stats
+    first = []
+    if pool is not None and pool.counters_declared:
+        first.append([f"counters {pool.counters_reported}/{pool.counters_declared}",
+                      f"{pool.counters_reported}/{pool.counters_declared}"])
+    if pool is not None and pool.exclusive_at:
+        first.append([f"alone \u2265 {_compact(pool.exclusive_at)}",
+                      f"\u2265 {_compact(pool.exclusive_at)}"])
+    alone = "yes" if p.running_alone else "no"
+    first.append([f"running alone: {alone}", f"alone: {alone}", alone])
+    second = [[f"{long_word} {stats[key]}", f"{short_word} {stats[key]}"]
+              for key, long_word, short_word in (
+                  ("rate_waits", "rate waits", "waits"),
+                  ("guard_rejections", "guard rejections", "rejected"),
+                  ("policy_errors", "policy errors", "errors"))
+              if key in stats]
+    return [first, second]
+
+
 def d_capacity(cv, x, y, w, h, g, p):
     frac, RATE_SERIES, TIME_MARKS, CHART_RESERVE = (
         p.capacity_frac, p.rate_series, p.time_marks, p.chart_reserve)
@@ -573,7 +718,7 @@ def d_capacity(cv, x, y, w, h, g, p):
     # the figures are derived from the same number as the headline, and not written
     # out beside it: a card that prints 99.7% above "226,410 / 332,500" is two mocks
     # wearing one border, and that is exactly the inconsistency a static demo hides
-    reserved, budget = p.capacity or (round(332_500 * frac), 332_500)
+    reserved, budget = p.pool.reserved, p.pool.budget
     val = f"{reserved:,} / {budget:,}"
     # thirteen interior rows is what the big readout costs: five for itself, four for
     # a plot that still reads as a plot, three meters, and the seam between them.
@@ -610,14 +755,12 @@ def d_capacity(cv, x, y, w, h, g, p):
                                    f"reserved {reserved / 1000:.1f}k/{budget / 1000:.1f}k",
                                    f"{reserved / 1000:.1f}k / {budget / 1000:.1f}k"), fg=TXT)
     budget = last - top + 1
-    want_meters = 3 if iw >= 24 else 0
+    meters = _pool_meters(p)
+    want_meters = len(meters) if iw >= 24 and meters else 0
     want_notes = max(0, min(2, CHART_RESERVE - want_meters - 1))
     if budget < want_meters + want_notes + 6:
         want_notes = 0
-    notes = [[["counters 3/3", "3/3"], ["alone \u2265 350k", "\u2265 350k"],
-              ["running alone: no", "alone: no", "no"]],
-             [["rate waits 12", "waits 12"], ["guard rejections 0", "rejected 0"],
-              ["policy errors 0", "errors 0"]]]
+    notes = _capacity_notes(p)
     notes = [n for n in notes if n][:want_notes]
     gap = 1 if want_meters else 0
     note_gap = 1 if want_meters and notes else 0
@@ -627,22 +770,32 @@ def d_capacity(cv, x, y, w, h, g, p):
         notes = []
         note_gap = 0
     if ch_rows >= 4 and iw >= 26:      # a short plot drops its own limit line
-        area_chart(cv, ix, top, iw, ch_rows, RATE_SERIES, ceiling=332, unit="{}k",
-                   marks=TIME_MARKS)
+        # The limit line is the pool itself: the plot is a trace of tokens held against an
+        # allowance, and an axis that auto-scaled to its own maximum would hide the one thing the
+        # card exists to show -- how much of the allowance is left.
+        area_chart(cv, ix, top, iw, ch_rows, RATE_SERIES,
+                   ceiling=round(p.pool.budget / 1000) if p.pool.budget else None,
+                   unit="{}k", marks=TIME_MARKS)
         row = top + ch_rows + gap
     else:
         row = top
     if want_meters and row + 2 <= last:
-        meter_group(cv, ix, row, [("out/min", 178200, 180000),
-                                  ("requests", 4, 16),
-                                  ("subagent", 5, 5)], iw)
+        meter_group(cv, ix, row, meters, iw)
         row += want_meters
     elif row <= last:
-        # three meters need three rows; a card given two must still name all three
-        # limits, or it is a titled box about nothing
-        alt = _pack(iw, ("out/min 178.2k/180k   requests 4/16   subagent 5/5",
-                         "out/min 178.2k/180k   4/16 req   5/5 sub",
-                         "178.2k/180k out/min", "at the rate limit", "saturated"))
+        # The same three limits as two-line meters, in as many characters as will fit. The first is
+        # named in front because it is the one whose unit is not a bare ratio; the rest read as
+        # "4/16 req" once the row is tight.
+        wide = "   ".join(f"{lab} {_compact(used)}/{_compact(cap)}" for lab, used, cap in meters)
+        tight = "   ".join(
+            f"{lab} {_compact(used)}/{_compact(cap)}" if k == 0
+            else f"{_compact(used)}/{_compact(cap)} {lab[:3]}"
+            for k, (lab, used, cap) in enumerate(meters))
+        only = "   ".join(f"{_compact(used)}/{_compact(cap)} {lab}"
+                          for lab, used, cap in meters[:1])
+        alt = _pack(iw, (wide, tight, only,
+                         "at the rate limit" if meters and meters[0][1] >= meters[0][2] else "",
+                         "saturated"))
         if alt:
             cv.text(ix, row, alt, fg=pressure(.99))
             row += 1
@@ -657,6 +810,24 @@ def _pack(iw, options):
     """The best phrasing of one line that fits, or None if even the shortest will not."""
     got = longest(iw, *options)
     return got or None
+
+
+def _tally_row(p):
+    """The session's request tallies as one notes row, naming only what the proxy actually said.
+
+    Assembled rather than written out because a proxy predating the token counter reports no
+    `output_tokens`, and a card that prints zero for every name it did not hear is reporting an idle
+    session it has no evidence for. An empty row drops the notes line entirely (M26).
+    """
+    row = []
+    if "admitted" in p.totals:
+        row.append([f"{p.totals['admitted']:,} requests this session",
+                    f"{p.totals['admitted']:,} requests"])
+    if "retried" in p.totals:
+        row.append([f"{p.totals['retried']} retried", f"{p.totals['retried']}"])
+    if "failed" in p.totals:
+        row.append([f"{p.totals['failed']} refused", f"{p.totals['failed']}"])
+    return row
 
 
 def d_throughput(cv, x, y, w, h, g, p):
@@ -676,29 +847,31 @@ def d_throughput(cv, x, y, w, h, g, p):
          [f"{_megabytes(ev.bytes_freed)} MB freed", f"{_megabytes(ev.bytes_freed)} MB"],
          [f"{ev.forced_rereads} forced re-reads", f"{ev.forced_rereads} forced"],
          [f"{ev.pending} pending", f"{ev.pending}"]],
-        [["1,284 requests this session", "1,284 requests"], ["12 retried", "12"],
-         ["0 refused", "0"]],
+        _tally_row(p),
         [["first token p50 0.4s", "p50 0.4s"], ["p95 6.4s"], ["p99 12.2s"]],
     ) if c]
     # the numeral is four rows plus a clear one, and it is only worth them if the
     # plot below still has five rows of its own
-    want_num = iw >= 24 and (last - iy + 1) - 6 >= 5
+    known = p.tok_rate is not None
+    want_num = known and iw >= 24 and (last - iy + 1) - 6 >= 5
     if want_num:
         # twelve columns of reservation before the point: three integer digits (nine)
         # plus the point itself (three). Below that the point holds its column as the
         # value changes shape; past it the readout grows right rather than clip.
-        dw = figlet_number(cv, ix, iy, "28.4", CYA, dot_at=12)
+        dw = figlet_number(cv, ix, iy, f"{p.tok_rate:.1f}", CYA, dot_at=12)
         col = ix + dw + 3
         if col + 10 < ix + iw:
             # peak and avg only: the request total lives in the notes, and repeating
             # a figure in the same card invites two readings of the same number
             avail = ix + iw - col - 1
-            tag = "4 unmeasured"
-            show_tag = avail >= run_width(tag) + 14
+            unmeasured = p.totals.get("output_tokens_unmeasured", 0)
+            tag = f"{unmeasured} unmeasured"
+            show_tag = bool(unmeasured) and avail >= run_width(tag) + 14
             room = avail - (run_width(tag) + 3 if show_tag else 0)
             if show_tag:
                 cv.right(ix + iw - 1, iy, tag, fg=FAINT)
-            for k, opts in enumerate((("peak 61.4", "peak 61"), ("avg 22.1", "avg 22"),
+            for k, opts in enumerate(((f"peak {p.tok_peak:.1f}", f"peak {p.tok_peak:.0f}"),
+                                      (f"avg {p.tok_avg:.1f}", f"avg {p.tok_avg:.0f}"),
                                       ("tokens/sec", "tok/s"))):
                 if room <= 0:
                     break
@@ -707,12 +880,13 @@ def d_throughput(cv, x, y, w, h, g, p):
                     cv.text(col, iy + 1 + k, lbl, fg=DIM if k == 2 else FAINT)
         top = iy + 6            # four glyph rows, one plate row, one clear row
     elif iw >= 12:
-        # the plain number waits until the plot is decided, so a card that ends up
-        # printing the summary line does not print "28.4" twice into the same box
+        # the plain number waits until the plot is decided, so a card that ends up printing the
+        # summary line does not paint the same rate twice into one box
         top = iy + 1
         inline = True
     else:
-        cv.fit(ix, iy, "28.4 tok/s", fg=CYA)
+        if known:
+            cv.fit(ix, iy, f"{p.tok_rate:.1f} tok/s", fg=CYA)
         top = iy + 1
         inline = False
     # The plot takes every row between the numeral and a fixed reserve, so its
@@ -732,17 +906,15 @@ def d_throughput(cv, x, y, w, h, g, p):
         # the eye ask which of the two is the subject
         area_chart(cv, ix, top, iw, ch_rows, TOK_SERIES, unit="{}", marks=TIME_MARKS,
                    colour=CYA)
-        if inline and not want_num:
-            pass
     elif inline:
         top = iy
         ch_rows = 0
     if ch_rows >= 4:
-        if not want_num and inline:
-            cv.text(ix, iy, "28.4", fg=CYA)
+        if known and not want_num and inline:
+            cv.text(ix, iy, f"{p.tok_rate:.1f}", fg=CYA)
             unit = _pack(iw - 6, ("tokens/sec", "tok/s"))
             if unit:
-                cv.text(ix + 6, iy, unit, fg=DIM)
+                cv.text(ix + run_width(f"{p.tok_rate:.1f}") + 2, iy, unit, fg=DIM)
         for k, line in enumerate(notes[:keep]):
             yy = last - keep + 1 + k
             cells(cv, ix, yy, iw, line,
@@ -750,7 +922,13 @@ def d_throughput(cv, x, y, w, h, g, p):
     else:
         # no plot and no plate: spend every row the card was given on the numbers a
         # plot would have summarised, rather than leaving a titled box half empty
-        lines = [["28.4 tok/s"], ["peak 61.4"], ["avg 22.1"], ["1,284 requests"]] + notes
+        lines = []
+        if known:
+            lines += [[f"{p.tok_rate:.1f} tok/s"], [f"peak {p.tok_peak:.1f}"],
+                      [f"avg {p.tok_avg:.1f}"]]
+        if "admitted" in p.totals:
+            lines.append([f"{p.totals['admitted']:,} requests"])
+        lines += notes
         for k, ln in enumerate(lines):
             if not ln or iy + k > last:
                 break
@@ -880,8 +1058,7 @@ def d_lanes(cv, x, y, w, h, g, p):
     ix, iy, iw, ih = card(cv, x, y, w, h, g, title=f"{g['lanes']} LANES", accent=VIO)
     last = y + h - 2
     wide = iw >= 42
-    reserved = {"primary": (0, 262144), "long": (742000, 965536),
-                "subagent": (199500, 332500)}
+    pool = p.pool
     row = iy
     # The header and the rows declare their own alignment and ink. This used to be three parallel
     # structures -- an option list per column, a list of alignment letters, a list of colours --
@@ -909,31 +1086,55 @@ def d_lanes(cv, x, y, w, h, g, p):
             Column("/" + str(cap), align="l", fg=row_fg, when=not wide),
             Column(share, align="r", fg=row_fg)))
         row += 1
-    if iw >= 30 and last - row >= len(LANES) + 1:   # what each lane holds right now
-        cv.fit(ix, row, longest(iw, "reserved against worst case", "reserved"), fg=AXIS)
+    if iw >= 30 and last - row >= len(LANES) + 1 and p.lane_held and pool and pool.budget:
+        # Each bar divides the same pool the CAPACITY gauge reports, so this row and the gauge two
+        # cards away are one quantity seen twice and the three bars add up to the percentage beside
+        # them. The caption used to read "reserved against worst case" while two of the three rows
+        # divided a lane's own ceiling and one divided the pool -- three claims under one line.
+        cv.fit(ix, row, longest(iw, "held against the shared pool", "held"), fg=AXIS)
         row += 1
         meter_group(cv, ix, row,
-                    [(n, held, cap) for n, (held, cap) in reserved.items()], iw)
+                    [(name, held, pool.budget) for name, held in p.lane_held], iw)
         row += len(LANES)
-    # The pool the lanes share is the same allowance the CAPACITY card reports, so it is read from
-    # the pair rather than restated here. Two cards each holding their own copy of a budget is how
-    # the board ends up contradicting itself across one gutter.
-    pool_budget = p.capacity[1] if p.capacity else 332_500
+    # Every figure below is the pool's or the plan's, read from the same values CAPACITY quotes. A
+    # footer that restates a budget is how the board ends up contradicting itself across a gutter,
+    # and the goldens cannot see it because on the mock path both copies are the same number.
+    budget = pool.budget if pool else 0
+    agent = next((item for item in LANES if item[0] == p.agent_lane), None)
+    admitted = p.totals.get("admitted")
+    refused = p.totals.get("failed")
+
+    def pack(*options):
+        return _pack(iw, tuple(option for option in options if option))
+
     for line, col in (
         (_pack(iw - 2, ("conversation 41a2   63 turns   1.24M in / 318k out   12 evictions",
                         "conversation 41a2   63 turns   1.24M / 318k",
                         "conversation 41a2   63 turns", "conv 41a2")), VIO),
-        (_pack(iw, ("agent opens on long   main lane holds 965,536 worst case",
-                    "agent opens on long   exclusive at 350k", "agent opens on long")), DIM),
-        (_pack(iw, (f"counters shared by all three lanes   {pool_budget:,} in flight in total",
-                    f"one shared pool: {pool_budget:,} tokens in flight",
-                    f"shared pool {pool_budget:,}")), FAINT),
-        (_pack(iw, ("alone at full size: no   rate window 180,000 out/min",
-                    "rate window 180,000 out/min", "180k out/min")), FAINT),
-        (_pack(iw, ("subagent ceiling 5   set by the tightest provider rule",
-                    "subagent ceiling 5", "ceiling 5")), FAINT),
-        (_pack(iw, ("18 requests admitted this session   0 refused",
-                    "18 admitted   0 refused", "18 admitted")), FAINT),
+        (pack(f"agent opens on {p.agent_lane}   main lane holds {agent[3]} worst case"
+              if agent else "",
+              f"agent opens on {p.agent_lane}   exclusive at {_compact(pool.exclusive_at)}"
+              if pool and pool.exclusive_at else f"agent opens on {p.agent_lane}",
+              f"agent opens on {p.agent_lane}"), DIM),
+        (pack(f"counters shared by all {len(LANES)} lanes   {budget:,} in flight in total"
+              if budget else "",
+              f"one shared pool: {budget:,} tokens in flight" if budget else "",
+              f"shared pool {budget:,}" if budget else ""), FAINT),
+        (pack(f"alone at full size: {'yes' if p.running_alone else 'no'}   rate window "
+              f"{pool.rate_capacity:,} out/min" if pool and pool.rate_capacity else "",
+              f"rate window {pool.rate_capacity:,} out/min"
+              if pool and pool.rate_capacity else "",
+              f"{_compact(pool.rate_capacity)} out/min" if pool and pool.rate_capacity else ""),
+         FAINT),
+        (pack(f"subagent ceiling {pool.subagent_limit}   set by the tightest provider rule"
+              if pool and pool.subagent_limit else "",
+              f"subagent ceiling {pool.subagent_limit}" if pool and pool.subagent_limit else "",
+              f"ceiling {pool.subagent_limit}" if pool and pool.subagent_limit else ""), FAINT),
+        (pack(f"{admitted:,} requests admitted this session   {refused} refused"
+              if admitted is not None and refused is not None else "",
+              f"{admitted} admitted   {refused} refused"
+              if admitted is not None and refused is not None else "",
+              f"{admitted} admitted" if admitted is not None else ""), FAINT),
         (_pack(iw, ("reservation is the worst case a lane could ever hold",
                     "reservation = worst case", "worst case"),), FAINT),
     ):

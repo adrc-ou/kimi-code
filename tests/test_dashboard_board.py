@@ -314,6 +314,24 @@ class SelfTest(unittest.TestCase):
             spec.draw_board = real
 
 
+def _frame_at(reserved, budget):
+    """The approved 160x48 board, painted against a pool of the caller's choosing.
+
+    Both cards that quote the shared allowance read it from one `PoolFacts` on props, which is why
+    this patches that object and nothing else: there is no longer a second figure for a test to
+    forget to update, so a leftover literal in either card shows up here as a number that did not
+    move.
+    """
+    import board
+    from ui.glyph.tier import NF_G
+    from ui.model.dashboard import PoolFacts
+
+    props = board.props_from_fixtures()
+    pool = dataclasses.replace(props.pool, reserved=reserved, budget=budget)
+    return board.draw_board(160, 48, NF_G,
+                            p=dataclasses.replace(props, pool=pool)).plain()
+
+
 class TheCapacityFiguresAreNotReconstructed(unittest.TestCase):
     """The card used to print its budget as a literal and multiply the reserved half back out.
 
@@ -322,54 +340,155 @@ class TheCapacityFiguresAreNotReconstructed(unittest.TestCase):
     said 226,410, and both were on screen in different frames.
     """
 
-    def frame(self, capacity):
-        import board
-        from ui.glyph.tier import NF_G
-
-        props = board.props_from_fixtures()
-        props = dataclasses.replace(props, capacity=capacity)
-        return board.draw_board(160, 48, NF_G, p=props).plain()
-
     def test_the_reported_budget_is_the_one_printed(self):
-        out = self.frame((123_456, 999_999))
+        out = _frame_at(123_456, 999_999)
         self.assertIn("123,456 / 999,999", out)
-        # Pinned to the pair rather than to "332,500" anywhere: the LANES card and the chart axis
-        # still carry their own mock budget, and this card cannot fix those without its own wiring.
         self.assertNotIn("226,410 / 332,500", out, "the painter still holds its own allowance")
 
     def test_neither_half_is_derived_from_the_other(self):
-        """Two pairs with the same fraction must print different figures."""
-        import board
-        from ui.glyph.tier import NF_G
+        """Two pools with the same fraction must print different figures."""
+        self.assertIn("166,250 / 332,500", _frame_at(166_250, 332_500))
+        self.assertIn("1,662,500 / 3,325,000", _frame_at(1_662_500, 3_325_000))
 
-        same_frac = dataclasses.replace(board.props_from_fixtures(),
-                                              capacity=(166_250, 332_500))
-        other = dataclasses.replace(board.props_from_fixtures(),
-                                          capacity=(1_662_500, 3_325_000))
-        self.assertIn("166,250 / 332,500", board.draw_board(160, 48, NF_G, p=same_frac).plain())
-        self.assertIn("1,662,500 / 3,325,000", board.draw_board(160, 48, NF_G, p=other).plain())
+    def test_the_plot_limit_line_is_the_same_budget(self):
+        """The dashed line on the plot *is* the pool, so it has to move with the pool.
+
+        The axis ceiling was its own literal while the headline was a pair, so a board polling a
+        999,999-token allowance drew a limit line labelled with the old provider's number -- the
+        most prominent figure on the card, and the one that explains what the trace means.
+        """
+        out = _frame_at(123_456, 999_999)
+        self.assertIn("1,000k", out)
+        self.assertNotIn("╌╌╌ 332k", out, "the plot still draws its own limit line")
+
 
 class TheLanesCardSharesThePoolsNumber(unittest.TestCase):
     """The LANES footer named a budget of its own, next to the CAPACITY card naming one.
 
-    Two cards each holding a copy of the same allowance is how a board contradicts itself across
-    one gutter, and the golden grids cannot see it: on the mock path both copies are 332,500, so
-    every frame matches forever while a live board with a different provider shows two different
-    numbers for one pool.
+    Two cards each holding a copy of the same allowance is how a board contradicts itself across one
+    gutter, and the golden grids cannot see it: on the mock path both copies are 332,500, so every
+    frame matches forever while a live board with a different provider shows two different numbers
+    for one pool.
+
+    This is now fixed structurally rather than by test discipline -- one `PoolFacts`, read by both
+    cards and by the meters' denominator -- so what these tests prove is that the two cards still
+    cannot be split apart by patching one of them.
     """
 
-    def frame(self, capacity):
-        import board
-        from ui.glyph.tier import NF_G
-
-        return board.draw_board(160, 48, NF_G, p=dataclasses.replace(
-            board.props_from_fixtures(), capacity=capacity)).plain()
-
     def test_the_lanes_pool_line_follows_the_reported_budget(self):
-        out = self.frame((123_456, 999_999))
+        out = _frame_at(123_456, 999_999)
         self.assertIn("one shared pool: 999,999 tokens in flight", out)
         self.assertNotIn("one shared pool: 332,500", out,
                          "the card still carries its own allowance")
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    def test_one_patch_moves_both_cards(self):
+        """The parity the goldens are blind to, asserted where it can actually fail."""
+        out = _frame_at(123_456, 999_999)
+        self.assertIn("123,456 / 999,999", out)          # CAPACITY
+        self.assertIn("999,999 tokens in flight", out)   # LANES
+        self.assertIn("1,000k", out)                     # and the plot's own limit line
+
+    def test_the_rate_window_and_ceiling_are_the_plan_s(self):
+        """The two remaining pool-derived figures on the card, at a size that shows them."""
+        import board
+        from ui.glyph.tier import NF_G
+        from ui.model.dashboard import PoolFacts
+
+        props = board.props_from_fixtures()
+        pool = dataclasses.replace(props.pool, rate_capacity=60_000, subagent_limit=3,
+                                   exclusive_at=40_000, counters_declared=2, counters_reported=1)
+        out = board.draw_board(320, 96, NF_G, p=dataclasses.replace(props, pool=pool)).plain()
+        self.assertIn("rate window 60,000 out/min", out)
+        self.assertIn("subagent ceiling 3", out)
+        self.assertIn("counters 1/2", out)
+        self.assertNotIn("180,000 out/min", out, "the footer still names the mock's window")
+
+
+class AnOversubscribedPoolStillPaints(unittest.TestCase):
+    """A request at or above the exclusive threshold runs alone *and* above the budget.
+
+    Observed, not imagined: the live proxy reported `reserved_context` of 414,962 against a
+    332,500 allowance while a long-lane turn held the shared counter to itself. The approved
+    picture has never exceeded 68.1%, so everything above 100% is a state the goldens cannot
+    express -- including the
+    plot's limit-line label, which that trace reaches and which sat at 1.88:1 on its own data fill
+    until this test existed to say so.
+    """
+
+    def over(self, size=(232, 58)):
+        import dataclasses
+
+        import board
+        from ui.glyph.tier import NF_G
+
+        props = board.props_from_fixtures()
+        painted = dataclasses.replace(
+            props, pool=dataclasses.replace(props.pool, reserved=414_962),
+            capacity_frac=414_962 / 332_500,
+            rate_series=tuple([330.0] * 238 + [414.962, 414.962]),
+            lane_held=(("primary", 0), ("long", 414_962), ("subagent", 0)))
+        return board.draw_board(*size, NF_G, p=painted)
+
+    def test_the_headline_prints_the_oversubscription_rather_than_capping_it(self):
+        out = self.over().plain()
+        self.assertIn("414,962 / 332,500", out)
+        self.assertIn("414,962/332,500", out, "the lane meter hid the oversubscription")
+
+    def test_the_percentage_above_the_allowance_is_still_stated(self):
+        # At the support floor the readout is inline text rather than a block figure, and this
+        # is the frame where "124.8%" -- more than the operator was given -- has to be visible.
+        self.assertIn("124.8%", self.over((80, 24)).plain())
+
+    def test_no_ink_loses_its_floor_where_the_trace_crosses_the_limit(self):
+        from ui.audit.picture import legibility_audit
+
+        self.assertEqual(legibility_audit(self.over()), [],
+                         "a live-only value put unreadable text on the plot")
+
+    def test_the_trace_crossing_its_ceiling_stays_inside_its_frames(self):
+        cv = self.over()
+        self.assertEqual(cv.overflow, [], "a value above the axis drew outside its card")
+
+
+class ALimitNobodyStatedIsNotPainted(unittest.TestCase):
+    """A plan whose counter omits a limit drops that meter, rather than showing a guessed ceiling.
+
+    Every fallback constant in the parser was invisible while no card printed it. These three meters
+    are the first place those numbers reach the operator, so the case that matters is the plan that
+    publishes fewer of them -- and the assertion is that the card gets shorter, not that it
+    fills in.
+    """
+
+    def frame(self, **changes):
+        import dataclasses
+
+        import board
+        from ui.glyph.tier import NF_G
+
+        props = board.props_from_fixtures()
+        pool = dataclasses.replace(props.pool, **changes)
+        return board.draw_board(320, 96, NF_G,
+                                p=dataclasses.replace(props, pool=pool)).plain()
+
+    def test_no_rate_ledger_means_no_out_min_meter(self):
+        out = self.frame(rate_capacity=0, rate_used=0)
+        self.assertNotIn("out/min", out)
+        self.assertIn("requests", out, "the other two limits survived with it")
+
+    def test_no_request_limit_means_no_requests_meter(self):
+        out = self.frame(concurrent_limit=0, active=4)
+        self.assertNotIn("4/16", out)
+        self.assertIn("out/min", out)
+
+    def test_no_subagent_ceiling_means_no_subagent_meter(self):
+        out = self.frame(subagent_limit=0, active_subagents=5)
+        self.assertNotIn("5/5", out, "a ceiling the plan never published was shown as a meter")
+        self.assertIn("out/min", out)
+
+    def test_a_plan_with_no_limits_at_all_keeps_its_plot(self):
+        out = self.frame(rate_capacity=0, concurrent_limit=0, subagent_limit=0,
+                         counters_declared=0, counters_reported=0, exclusive_at=0)
+        self.assertIn("CAPACITY", out)
+        self.assertIn("tokens reserved", out)
+        self.assertNotIn("counters 3/3", out, "a tally the plan never declared was printed")
+        self.assertNotIn("alone ≥ 350k", out, "a price nobody published was stated")

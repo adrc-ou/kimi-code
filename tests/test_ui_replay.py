@@ -165,8 +165,17 @@ class TheModelBridgeIsHonest(unittest.TestCase):
         )
         _model, missing = model_from_report(captured)
         self.assertEqual(
-            missing, ("engines",),
-            "only a local engine is absent, which a remote-only plan genuinely has none of",
+            missing,
+            # `engines` is a remote-only plan, which genuinely has none. The token pair is
+            # absent for a different and more interesting reason: this file is bytes from a proxy
+            # that predates
+            # the counter, and it is kept that way deliberately. It is the only test fixture in the
+            # repository that exercises "an older proxy answered", which is the state every stack is
+            # in the hour before it restarts -- and the case where a card must print nothing rather
+            # than a zero.
+            ("engines", "inflight.totals.output_tokens",
+             "inflight.totals.output_tokens_unmeasured"),
+            "the captured report should disagree with the parsers in named, explicable ways only",
         )
 
     def test_a_zero_budget_does_not_divide_by_zero(self):
@@ -316,6 +325,131 @@ class TheStackCardSaysWhatTheStackDid(unittest.TestCase):
                          ["kimi-agent", "model-proxy", "searxng", "search-adapter",
                           "searxng-init", "state-init"])
         self.assertTrue(all(row[1] for row in props.services))
+
+
+class ThePlotsComeFromHistory(unittest.TestCase):
+    """Both charts used to be frozen fixtures no live frame could change.
+
+    `props_from_model` starts from the mockup's props and overrides what the report supplies -- and
+    it never overrode the two series. So every live frame repainted `RATE_SERIES` and `TOK_SERIES`,
+    the synthetic arrays the approved picture was drawn with, beside counters that were genuinely
+    live. A board can be wrong in a way its own goldens cannot see precisely when the wrong value is
+    a constant: the mock path and the live path agreed because both read the same literal.
+    """
+
+    AT = 1000.0
+
+    def model_with(self, samples=(), **fields):
+        from ui.model.dashboard import PoolFacts, empty
+
+        model = empty().merged(pool=PoolFacts(budget=332_500, reserved=226_410), **fields)
+        return model.merged(samples=tuple(samples))
+
+    def sample(self, at, reserved=0, tokens_per_second=None):
+        """A reading with no token figure unless the test names one.
+
+        `None` rather than `0.0` for both token fields, because that is what the fold records when
+        the proxy never reported a counter: an unmeasured rate, not an idle one.
+        """
+        from ui.model.dashboard import Sample
+
+        return Sample(at=at, reserved=reserved, rate_used=0,
+                      output_tokens=None, tokens_per_second=tokens_per_second)
+
+    def props(self, model):
+        sys.path.insert(0, str(ROOT / "dashboard"))
+        import board
+
+        return board.props_from_model(model, at=self.AT)
+
+    def test_a_board_with_no_history_paints_no_curve(self):
+        sys.path.insert(0, str(ROOT / "dashboard"))
+        import board
+
+        props = self.props(self.model_with())
+        self.assertEqual(set(props.rate_series), {None})
+        self.assertEqual(set(props.token_series), {None})
+        self.assertNotEqual(props.rate_series, tuple(board.RATE_SERIES),
+                            "the live path is still drawing the mockup's curve")
+
+    def test_the_right_edge_is_the_latest_reading(self):
+        props = self.props(self.model_with([self.sample(self.AT - 5.0, 50_000),
+                                            self.sample(self.AT, 100_000)]))
+        # The plot is in thousands because that is the unit its axis is labelled with.
+        self.assertAlmostEqual(props.rate_series[-1], 100.0)
+        self.assertAlmostEqual(props.rate_series[-2], 50.0)
+
+    def test_a_sample_older_than_the_axis_is_plotted_nowhere(self):
+        props = self.props(self.model_with([self.sample(self.AT - 5_000.0, 300_000),
+                                            self.sample(self.AT, 100_000)]))
+        self.assertAlmostEqual(props.rate_series[-1], 100.0)
+        self.assertNotIn(300.0, props.rate_series,
+                         "a reading from beyond the window was squeezed into it")
+
+    def test_the_headline_peak_and_mean_are_readings_of_the_same_series(self):
+        props = self.props(self.model_with([
+            self.sample(self.AT - 5.0, tokens_per_second=10.0),
+            self.sample(self.AT - 2.5, tokens_per_second=60.0),
+            self.sample(self.AT, tokens_per_second=35.0)]))
+        self.assertEqual(props.tok_rate, 35.0)
+        self.assertEqual(props.tok_peak, 60.0)
+        self.assertAlmostEqual(props.tok_avg, 35.0)
+
+    def test_a_live_frame_does_not_restate_the_mockups_tallies(self):
+        import dataclasses
+
+        import board
+        from ui.glyph.tier import NF_G
+        from ui.model.dashboard import PoolFacts
+
+        pool = dataclasses.replace(
+            PoolFacts(budget=332_500, reserved=226_410),
+            counters_declared=2, counters_reported=1, rate_capacity=180_000,
+            rate_used=154_820, subagent_limit=5, exclusive_at=350_000)
+        model = self.model_with(samples=[self.sample(self.AT, tokens_per_second=18.0)],
+                                totals={"admitted": 7, "retried": 1, "failed": 0,
+                                        "output_tokens": 4000,
+                                        "output_tokens_unmeasured": 2},
+                                stats={"rate_waits": 3, "guard_rejections": 1,
+                                       "policy_errors": 0}).merged(pool=pool)
+        out = board.draw_board(320, 96, NF_G,
+                               p=board.props_from_model(model, at=self.AT)).plain()
+        self.assertIn("7 requests this session", out)
+        self.assertIn("1 retried", out)
+        self.assertIn("2 unmeasured", out)
+        self.assertIn("counters 1/2", out)
+        self.assertIn("rate waits 3", out)
+        self.assertNotIn("1,284 requests", out,
+                         "the mockup's request tally survived into a live frame")
+        self.assertNotIn("counters 3/3", out,
+                         "the mockup's counter tally survived into a live frame")
+        self.assertNotIn("rate waits 12", out,
+                         "the mockup's own counters survived into a live frame")
+
+    def test_a_board_with_no_token_source_paints_no_rate_at_all(self):
+        """No headline, no peak, no mean, and no axis pretending to a scale.
+
+        This is the state of every stack between this change and its restart. The alternative -- a
+        confident `0.0 tok/s` beside a flat line -- is the same claim an idle session would make,
+        and an operator who cannot tell "nothing happened" from "nobody measured" has to guess which
+        card to believe (M16, M26).
+        """
+        import board
+        from ui.glyph.tier import NF_G
+
+        props = self.props(self.model_with(samples=[self.sample(self.AT)]))
+        self.assertIsNone(props.tok_rate)
+        out = board.draw_board(320, 96, NF_G, p=props).plain()
+        self.assertNotIn("tok/s", out)
+        self.assertNotIn("tokens/sec", out)
+        self.assertNotIn("peak", out)
+        self.assertIn("THROUGHPUT", out, "the card vanished rather than degrading")
+
+    def test_the_pool_trace_still_shows_its_limit_with_no_history(self):
+        """The pool figure is measured even when no tokens are, so the budget line stays honest."""
+        props = self.props(self.model_with(samples=[self.sample(self.AT, reserved=166_250)]))
+        self.assertEqual(props.rate_series[-1], 166.25)
+        self.assertIsNone(props.token_series[-1])
 
 
 if __name__ == "__main__":

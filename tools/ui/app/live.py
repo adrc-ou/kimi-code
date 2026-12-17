@@ -29,7 +29,15 @@ from collections import deque
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from ui.model.dashboard import Alarm, DashboardModel, Event, empty
+from ui.model.dashboard import (
+    SAMPLE_DT,
+    SAMPLE_LIMIT,
+    Alarm,
+    DashboardModel,
+    Event,
+    Sample,
+    empty,
+)
 from ui.source.base import Reading, SourceLoop, now
 
 #: What a poll's failure has to say. The id is stable across a restart because acknowledgement is
@@ -256,6 +264,35 @@ def fold_reading(model, reading: Reading):
     return folder(model, reading)
 
 
+def note_sample(model: DashboardModel, at: float) -> tuple[DashboardModel, bool]:
+    """Record this reading of the pool into the board's own history.
+
+    Returns the model and whether the plot actually moved, which is the answer the fold needs: a
+    poll inside the same 2.5 s column appended nothing, so nothing on screen can differ, and
+    reporting `paint` for it would put the deleted idle timer back in through the side door (M5).
+
+    Only a reading that arrived is recorded. A failed poll would append the *last known* reservation
+    again, and a chart that continues flat through an outage is claiming the pool sat still when all
+    the board knows is that nobody answered -- leaving the column blank says the true thing instead.
+    """
+    previous = model.samples[-1] if model.samples else None
+    if previous is not None and at - previous.at < SAMPLE_DT:
+        return model, False
+    reported = model.totals.get("output_tokens")
+    total = None if reported is None else int(reported)
+    rate = None
+    if (total is not None and previous is not None
+            and previous.output_tokens is not None and at > previous.at):
+        # The counter is cumulative, so the speed is the difference over the interval that actually
+        # elapsed. `max` carries the one remaining case: a proxy that restarted starts counting
+        # again from zero, and the new baseline is 0/s until the total climbs back above it -- never
+        # a negative speed, and never the spike a raw difference would draw.
+        rate = max(0, total - previous.output_tokens) / (at - previous.at)
+    sample = Sample(at=at, reserved=model.pool.reserved, rate_used=model.pool.rate_used,
+                    output_tokens=total, tokens_per_second=rate)
+    return model.merged(samples=(model.samples + (sample,))[-SAMPLE_LIMIT:]), True
+
+
 class LiveBoard:
     """The model, the sources that fill it, and the fold from one to the other.
 
@@ -277,12 +314,21 @@ class LiveBoard:
         `layout` rather than `paint` whenever the row count moves, because the IN FLIGHT card's
         geometry depends on how many rows survive the width ladder, and a diff against a grid whose
         rows have moved would redraw the wrong cells in the right colours.
+
+        A reading that arrived is also recorded in the board's history, and filling a plotted column
+        is itself a reason to repaint: the two charts are the only part of the board that moves with
+        elapsed time rather than with a counter, so `note_sample` is what keeps them from freezing
+        in place the moment the pool stops changing.
         """
         at = self.clock()
         if not reading.ok:
-            alarms = merge_alarms(self.model.alarms, (), at=at)
+            # One merge, against the list the board actually had. The two-step this replaces folded
+            # the previous alarms into an empty `wanted` -- which yields nothing -- and then merged
+            # the blindness into that, so every failed poll reset the age of the very alarm it was
+            # raising. `first_seen` is the figure the card prints.
             blind = unavailable_alarms((reading,), at=at)
-            self.model = self.model.merged(alarms=merge_alarms(alarms, blind, at=at))
+            self.model = self.model.merged(
+                alarms=merge_alarms(self.model.alarms, blind, at=at))
             self.renditions += 1
             return "paint"
 
@@ -297,13 +343,25 @@ class LiveBoard:
                                           label="incomplete report")
                           for name in missing if name not in OPTIONAL_MISSING))
         self.model = self.model.merged(
-            alarms=merge_alarms(self.model.alarms, wanted, at=at))
+            # `before.alarms`, not `self.model.alarms`: the proxy fold clears the board's derived
+            # alarms on its way out -- it must not lose a different source's, and re-deriving its
+            # own from scratch is how it avoids that -- so merging against the cleared list would
+            # reset every `first_seen` once a second. That churn was not only a wrong age on the
+            # card: an alarm whose identity tuple differs each poll makes an unchanged board repaint
+            # forever, which is the property `tests/test_ui_idle.py` exists to hold.
+            alarms=merge_alarms(before.alarms, wanted, at=at))
+        # Only the poll that carries pool figures advances the plot. A session or Compose reading
+        # answers a different question, and letting it append a sample would claim a fresh
+        # reading of an allowance nobody was just asked about -- and repaint the frame to show it.
+        plotted = False
+        if reading.source == "proxy":
+            self.model, plotted = note_sample(self.model, at)
         moved_rows = len(self.model.requests) != len(before.requests)
         moved_lanes = self.model.lanes != before.lanes
         self.renditions += 1
         if moved_rows or moved_lanes:
             return "layout"
-        if self.model.alarms != before.alarms or self.model.pool != before.pool:
+        if plotted or self.model.alarms != before.alarms or self.model.pool != before.pool:
             return "paint"
         return "none"
 

@@ -2155,9 +2155,20 @@ class Cost:
             if outcome.prompt_tokens is None or outcome.output_tokens is None:
                 return None
             return outcome.prompt_tokens + outcome.output_tokens
-        if outcome.output_tokens is not None:
-            return outcome.output_tokens
-        return None if outcome.failure or outcome.stalled else outcome.estimated_output
+        return credited_output(outcome)
+
+
+def credited_output(outcome: Attempt) -> int | None:
+    """What one attempt produced, measured where the gateway said so and estimated otherwise.
+
+    The single definition of that rule: ``Cost.credit`` answers for a rate ledger through this, and
+    the in-flight tally that feeds the dashboard's throughput series answers for the same attempt
+    through this, so the two cannot drift into different opinions about what a request generated.
+    ``None`` means nothing was creditable, which is not the same claim as zero.
+    """
+    if outcome.output_tokens is not None:
+        return outcome.output_tokens
+    return None if outcome.failure or outcome.stalled else outcome.estimated_output
 
 
 @dataclass(eq=False)
@@ -3713,6 +3724,15 @@ class InFlightRegistry:
         self.retried = 0
         self.completed = 0
         self.failed = 0
+        #: Output tokens generated since this proxy started, summed over attempts. A cumulative
+        #: counter rather than a rate on purpose: the board polls once a second and a rate
+        #: sampled by the proxy between two polls is simply lost, while a total cannot be missed
+        #: -- the reader differences whatever it happened to see.
+        self.output_tokens = 0
+        #: How many attempts contributed an estimate to that total because the gateway reported no
+        #: usage for them. It is a count of requests, not of tokens, because that is the question an
+        #: operator asks of a ballpark figure: how much of this did nobody actually measure.
+        self.output_tokens_unmeasured = 0
 
     def open(
         self,
@@ -3779,12 +3799,20 @@ class InFlightRegistry:
         at. Reporting the value the proxy itself judged keeps the row describing the request as it
         was treated instead of as one mutable object happened to say, and it makes the tally on
         the way out -- served, or not -- the same fact the retry loop used.
+
+        The `banked` guard is load-bearing twice: it is what stops a request re-noted with the same
+        attempt from banking its queue time or its generated tokens a second time.
         """
         live.attempt = attempt
         if live.banked is attempt:
             return
         live.banked = attempt
         live.permit_wait_ms += attempt.admission_ms or 0
+        produced = credited_output(attempt)
+        if produced:
+            self.output_tokens += produced
+            if attempt.output_tokens is None:
+                self.output_tokens_unmeasured += 1
 
     def snapshot(self) -> dict:
         now = self.clock()
@@ -3799,6 +3827,8 @@ class InFlightRegistry:
                 "retried": self.retried,
                 "completed": self.completed,
                 "failed": self.failed,
+                "output_tokens": self.output_tokens,
+                "output_tokens_unmeasured": self.output_tokens_unmeasured,
             },
         }
 

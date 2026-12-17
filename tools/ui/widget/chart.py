@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from ui.chroma.math import best_on, data_fill, mix
 from ui.chroma.theme import THEME
-from ui.chroma.tokens import ACC, AMB, AXIS, DIM, GRID, GRID_SOFT, S1, TXT
+from ui.chroma.tokens import ACC, AMB, AXIS, DIM, GRID, GRID_SOFT, S1, TXT, WHITE
 from ui.flow.scale import axis_scale, percentile, resample
 from ui.glyph.width import run_width
 
@@ -40,6 +40,13 @@ def area_chart(cv, x, y, w, h, series, *, ceiling=None, colour=ACC, unit="",
     plot_x = x + axis + 1
     data = resample(series, cw)
     known = [v for v in data if v is not None]
+    if not known and ceiling is None:
+        # Nothing was measured and there is no policy limit to draw against. Every tick on such a
+        # chart would come from the fallback scale below -- invented numbers under a
+        # real-looking axis -- and a flat line labelled zero reads exactly like a session that did
+        # nothing. The card
+        # keeps its title, its notes and its blank plot, which is the honest shape of "unknown".
+        return dict(labels=[], rows=0, top=0, step=0, skipped="no data")
     rows = h - 1
     base = y + rows
     nt = max(3, min(5, round(rows / 3))) if rows >= 5 else max(2, rows - 1)
@@ -104,7 +111,17 @@ def area_chart(cv, x, y, w, h, series, *, ceiling=None, colour=ACC, unit="",
                 cv.raw(plot_x + i, ceil_row, "\u254c",
                        AMB if (bg or plot_bg) == plot_bg else mix(AMB, TXT, .6))
             if run_width(tag) + 4 <= cw:
-                cv.text(plot_x + gap[0] + 1, ceil_row, tag, fg=AMB)
+                # The label takes the same ground-aware ink the dashes get. The limit row is the
+                # one place a column can arrive *over* its own reference: a reservation larger than
+                # the budget is a real state rather than an error -- it is what a single request at
+                # or above the exclusive threshold looks like while it runs alone -- and the amber
+                # that reads on the plot ground goes to 1.88:1 on the data fill it lands on.
+                col = plot_x + gap[0] + 1
+                for ch in tag:
+                    _c, _fg, bg = cv.at(col, ceil_row)
+                    cv.raw(col, ceil_row, ch, AMB if (bg or plot_bg) == plot_bg
+                           else best_on(bg, (AMB, TXT, WHITE)))
+                    col += 1
 
     # 3. axis: labels only on rows the limit has not claimed
     seen = {ceil_row}

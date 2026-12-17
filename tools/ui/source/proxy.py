@@ -144,8 +144,39 @@ def parse_lane(
     )
 
 
+def rate_ledger(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """The output-token rate window behind the pool, or `{}` when the plan has none.
+
+    Picked by unit rather than by counter id: the id names a credential and a model, both of which
+    change when the operator re-points a lane, while `out/min` on the card is a claim about tokens
+    per minute whatever mints them. A plan that meters requests or input tokens instead gets an
+    empty answer, and the card shows no rate meter rather than borrowing another unit's number.
+    """
+    for key in sorted((payload.get("rates") or {})):
+        raw = (payload.get("rates") or {})[key]
+        if str(key).startswith("rate:") and isinstance(raw, Mapping) \
+                and raw.get("unit") == "output_tokens":
+            return dict(raw)
+    return {}
+
+
+def counter_tally(payload: Mapping[str, Any]) -> tuple[int, int]:
+    """How many enforcement counters the lanes name, and how many of those answered.
+
+    Counted from the lanes' own declarations rather than from the snapshot's length, because the
+    snapshot can only report what exists. A counter the plan declares and `/healthz` omits is the
+    failure this pair exists to show, and it is invisible to a card that prints one number.
+    """
+    declared: set[str] = set()
+    for raw in (payload.get("lanes") or {}).values():
+        if isinstance(raw, Mapping):
+            declared.update(str(key) for key in (raw.get("counters") or ()))
+    seen = set(payload.get("counters") or {}) | set(payload.get("rates") or {})
+    return len(declared), len(declared & seen)
+
+
 def parse_pool(payload: Mapping[str, Any]) -> PoolFacts:
-    """The shared in-flight allowance.
+    """The shared in-flight allowance, and the rate window it is metered beside.
 
     The budget comes from the context counter's `context_budget`, not from any lane's window:
     three lanes reserve against one pool, and reading the widest window as the budget would
@@ -156,11 +187,22 @@ def parse_pool(payload: Mapping[str, Any]) -> PoolFacts:
     holding it, so `merge_facts` sets it once the request table is known -- see that function.
     """
     gate = pool_gate(payload)
+    ledger = rate_ledger(payload)
+    declared, reported = counter_tally(payload)
     return PoolFacts(
         budget=as_int(gate.get("context_budget")),
         reserved=as_int(gate.get("reserved_context")),
         estimated=False,
-        concurrent_limit=as_int(gate.get("request_limit")) or 16,
+        concurrent_limit=as_int(gate.get("request_limit")),
+        rate_capacity=as_int(ledger.get("capacity")),
+        rate_used=as_int(ledger.get("committed")),
+        active=as_int(gate.get("active")),
+        waiting=as_int(gate.get("waiting_primary")),
+        active_subagents=as_int(gate.get("active_subagents")),
+        subagent_limit=as_int(gate.get("subagent_limit")),
+        exclusive_at=as_int(gate.get("exclusive_at")),
+        counters_declared=declared,
+        counters_reported=reported,
     )
 
 
@@ -240,6 +282,17 @@ def merge_facts(base: DashboardModel, payload: dict[str, Any]
              for name, raw in sorted(lanes_raw.items()) if isinstance(raw, Mapping)}
 
     pool = parse_pool(payload)
+    gate = pool_gate(payload)
+    if gate:
+        # Key-level absence, not just field-level: `parse_pool` reads `context_budget` and
+        # `reserved_context` out of the one counter every lane shares, and a payload whose counter
+        # has lost either name yields a budget of 0 -- which the card then paints as an empty
+        # pool in calm colours, the one reading of a full allowance that is safe to be wrong
+        # about. A renamed key has to reach the operator as a rename, the same way a missing
+        # block already does.
+        for name in ("context_budget", "reserved_context"):
+            if name not in gate:
+                missing.append(f"counters.{name}")
     if requests:
         # A reservation is priced from a character-derived estimate on every remote lane and from
         # the engine's own count on a local one, and the difference is invisible in the number.
@@ -259,6 +312,8 @@ def merge_facts(base: DashboardModel, payload: dict[str, Any]
         requests=requests,
         waiting=tuple(row.key for row in requests if row.state == "waiting"),
         totals=totals,
+        stats=(dict(payload["stats"]) if isinstance(payload.get("stats"), Mapping)
+               else base.stats),
         latency=base.latency,
     ), tuple(missing)
 

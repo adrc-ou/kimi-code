@@ -3493,6 +3493,86 @@ class InFlightAccountingTests(unittest.TestCase):
         self.assertEqual(registry.snapshot()["totals"]["retried"], 1)
 
 
+class InFlightTokenTallyTests(unittest.TestCase):
+    """The cumulative token counter the dashboard's throughput plot is differentiated from.
+
+    A rate is not published because the board polls on its own clock and any rate the proxy sampled
+    between two polls is simply gone; a total cannot be missed. What the tally must therefore never
+    do is count one attempt twice, or invent tokens for an attempt that produced nothing.
+    """
+
+    def registry(self):
+        return PROXY.InFlightRegistry(clock=lambda: 0.0)
+
+    def open(self, registry):
+        return registry.open(request_id="r1", lane="long", started=0.0, reservation=1,
+                             estimate=1, bytes_in=1, prompt=None, recovery_id="")
+
+    def totals(self, registry):
+        return registry.snapshot()["totals"]
+
+    def test_measured_usage_is_credited_exactly(self):
+        registry = self.registry()
+        live = self.open(registry)
+        registry.note_outcome(live, PROXY.Attempt(output_tokens=1_284))
+        self.assertEqual(self.totals(registry)["output_tokens"], 1_284)
+        self.assertEqual(self.totals(registry)["output_tokens_unmeasured"], 0)
+
+    def test_an_estimate_is_credited_and_named_as_one(self):
+        """The figure is on the chart, and the board can say it was not measured.
+
+        A ballpark number nobody can identify is worse than no number: the card prints how many of
+        its requests carried an estimate precisely so the curve can be discounted by the reader.
+        """
+        registry = self.registry()
+        live = self.open(registry)
+        registry.note_outcome(live, PROXY.Attempt(output_tokens=None, estimated_output=77))
+        self.assertEqual(self.totals(registry)["output_tokens"], 77)
+        self.assertEqual(self.totals(registry)["output_tokens_unmeasured"], 1)
+
+    def test_an_attempt_that_credit_nothing_adds_nothing(self):
+        registry = self.registry()
+        live = self.open(registry)
+        registry.note_outcome(live, PROXY.Attempt(output_tokens=None, estimated_output=40,
+                                                  failure="transport_error"))
+        self.assertEqual(self.totals(registry)["output_tokens"], 0)
+        self.assertEqual(self.totals(registry)["output_tokens_unmeasured"], 0)
+
+    def test_one_attempt_noted_twice_credits_once(self):
+        registry = self.registry()
+        live = self.open(registry)
+        attempt = PROXY.Attempt(output_tokens=500)
+        registry.note_outcome(live, attempt)
+        registry.note_outcome(live, attempt)
+        self.assertEqual(self.totals(registry)["output_tokens"], 500)
+
+    def test_two_attempts_of_one_request_both_count(self):
+        """Each attempt that reached the gateway really generated its tokens.
+
+        Summing per attempt is what the rate ledger does for the same reason: the provider metered
+        both, and a tally that only counted the last one would understate the session.
+        """
+        registry = self.registry()
+        live = self.open(registry)
+        registry.note_outcome(live, PROXY.Attempt(output_tokens=100, failure="timeout"))
+        registry.note_outcome(live, PROXY.Attempt(output_tokens=300))
+        self.assertEqual(self.totals(registry)["output_tokens"], 400)
+
+    def test_the_tally_and_the_rate_ledger_agree_on_what_an_attempt_produced(self):
+        """One rule, two readers: `Cost.credit` and the dashboard tally cannot drift apart."""
+        for attempt in (PROXY.Attempt(output_tokens=11, prompt_tokens=22),
+                        PROXY.Attempt(output_tokens=None, estimated_output=4),
+                        PROXY.Attempt(output_tokens=None, estimated_output=4, stalled=True),
+                        PROXY.Attempt(output_tokens=None, prompt_tokens=None)):
+            with self.subTest(attempt=attempt):
+                cost = PROXY.Cost(input=10, output=20)
+                expected = cost.credit("output_tokens", attempt) or 0
+                registry = self.registry()
+                live = self.open(registry)
+                registry.note_outcome(live, attempt)
+                self.assertEqual(self.totals(registry)["output_tokens"], expected)
+
+
 class InFlightReportTests(unittest.IsolatedAsyncioTestCase):
     """A row exists while the proxy is serving, and vanishes when it stops holding capacity."""
 

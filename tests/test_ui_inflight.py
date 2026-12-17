@@ -210,6 +210,51 @@ class ProxyToBoardTests(unittest.IsolatedAsyncioTestCase):
         model, _missing = model_from_report(report)
         self.assertTrue(model.idle)
 
+    async def test_generated_tokens_reach_a_rate_on_a_painted_frame(self):
+        """The whole throughput path, from a completion the proxy actually served.
+
+        Two probes a real interval apart, folded through the same `apply` the terminal uses. The
+        counter is what the proxy publishes, the rate is what the board computes, and the numeral is
+        what the operator reads. A fixture can test each seam on its own; only this catches the case
+        where every seam is individually right and the names do not line up -- which is exactly
+        how the parsers once read a counter vocabulary the proxy had never emitted.
+        """
+        from ui.app import live
+        from ui.glyph.tier import NF_G
+        from ui.source.base import Reading
+
+        held = await self.start()
+        request = await self.send()
+        await asyncio.wait_for(held.arrived.wait(), 5.0)
+        before = await self.probe()
+        held.released.set()
+        self.assertEqual(await asyncio.wait_for(request, 5.0), 200)
+        after = await self.probe()
+
+        totals = after["inflight"]["totals"]
+        self.assertEqual(totals["output_tokens"], 210, "the proxy did not bank what it served")
+        self.assertEqual(totals["output_tokens_unmeasured"], 0,
+                         "reported usage was counted as an estimate")
+        self.assertEqual(before["inflight"]["totals"]["output_tokens"], 0,
+                         "tokens appeared before the attempt finished")
+
+        moments = {"t": 100.0}
+        board_live = live.LiveBoard((), clock=lambda: moments["t"])
+        board_live.apply(Reading(source="proxy", ok=True, value=before))
+        moments["t"] += 2.5
+        board_live.apply(Reading(source="proxy", ok=True, value=after))
+
+        samples = board_live.model.samples
+        self.assertEqual(len(samples), 2, "the second poll landed inside one plotted column")
+        self.assertIsNone(samples[0].tokens_per_second, "no interval had elapsed yet")
+        self.assertAlmostEqual(samples[1].tokens_per_second, 210 / 2.5)
+
+        props = board.props_from_model(board_live.model, at=moments["t"])
+        self.assertAlmostEqual(props.tok_rate, 84.0)
+        out = board.draw_board(320, 96, NF_G, p=props).plain()
+        self.assertIn("peak 84.0", out, "the rate never reached the card")
+        self.assertNotIn("0 unmeasured", out, "a fully measured session was tagged unmeasured")
+
     async def test_a_row_survives_to_a_painted_frame_with_its_own_figures(self):
         held = await self.start()
         request = await self.send()

@@ -445,13 +445,14 @@ the interface in the entire plan.
 | | rate waits, guard rejections, policy errors | `/healthz` → `stats.*` | **exists** |
 | | "alone ≥ 350k", running alone | `/healthz` → `lanes.*.exclusive`, `reservation` | **exists** |
 | | whether the fill is measured or estimated | **`/inflight`** — priced from a character count on remote lanes, from the engine's count on local ones | **new endpoint** |
-| | series history | dashboard-side ring buffer (samples are events, not state) | new, trivial |
-| THROUGHPUT | tokens/s now, session mean, busy window | `/healthz` → usage accounting + `stats.usage_*` | **exists** |
+| | series history | dashboard-side ring buffer (`DashboardModel.samples`); samples are events, not state | **built** |
+| THROUGHPUT | tokens/s now, session mean, peak | **`/inflight` → `totals.output_tokens`, differenced by the board** | **new counter** |
+| | busy window | nothing yet: uptime is `SessionFacts`, and no busy-time counter exists | **no source** |
 | | first-token p50/p95/p99 | **`/inflight`** — needs timings per request | **new endpoint** |
 | | images evicted, MB freed, forced, pending | `/healthz` → `stats.images_*`, `image_bytes_freed` | **exists** |
-| | requests this session, retried, refused | `/inflight` history counters | **new endpoint** |
+| | requests this session, retried, refused | `/inflight` → `totals.admitted/retried/failed` | **verified live** |
 | IN FLIGHT | per-request lane, age, retries, throttle | `/inflight` | **new endpoint** |
-| LANES | per-lane in flight / queued, share | **`/inflight`, counted by lane** — the gate tallies per counter and three lanes share one, so the snapshot cannot say which lane a request arrived on | **new endpoint** |
+| LANES | per-lane in flight / queued, share | **`/inflight`, counted by lane** — the gate tallies per counter and three lanes share one, so the snapshot cannot say which lane a request arrived on | **verified live** |
 | | per-lane ceiling | `/healthz` → the context counter's `request_limit` | **verified live** |
 | | subagent concurrency ceiling | `/healthz` → `subagent_limit` | **exists** |
 | | conversation-scoped roll-up | `/inflight`, keyed (§5) | **new endpoint** |
@@ -463,9 +464,12 @@ the interface in the entire plan.
 | | instance id, workspace, keepawake | launcher state files | **exists** |
 | banner | drain mode | the app's own mode (M20) | new, local |
 
-The status column in that table is the design phase's, not the tree's: **`/inflight` is no longer
-"new"** — it is registered on the proxy, parsed by `ui.source.inflight`, and driven end to end by
-`tests/test_ui_inflight.py` against a proxy that test starts itself. §8 records what has landed.
+The status column in that table is the design phase's, not the tree's, and it is now three revisions
+behind in the same direction every time: **`/inflight` is no longer "new"** — it is registered on the
+proxy, parsed by `ui.source.inflight`, and driven end to end by `tests/test_ui_inflight.py` against a
+proxy that test starts itself. Nor is `totals.output_tokens`: the proxy credits it per attempt and the
+board differences it, and a proxy that predates the counter simply omits the name, which the parsers
+report as absence rather than as zero. §8 records what has landed.
 "`new contract`" for MODULES is likewise historical: the loader is `ui.app.module_surface` and the
 state hook is `module_dashboard`.
 
@@ -636,7 +640,7 @@ so a loaded runner cannot fail them for unrelated reasons:
 | Bytes per steady-state frame | **< 2 KiB** | measured 390 bytes for a one-cell change; a lane row changing is a few hundred more |
 | Resize repaint | **< 40 ms, budget 100 ms** | full rebuild is correct here (M22's rule for any structural change) and a drag-resize coalesces to one paint per frame |
 | Idle session | **0 paints** — **met** | M5: no source changes, no message, no frame. `IDLE_REPAINT` -- the twenty-second timeout that re-emitted the whole frame -- is gone, and `tests/test_ui_idle.py` asserts an idle session paints nothing |
-| Conformance suite, both registers | **< 60 s**, **not yet met: 91 s** | the "7 m 26 s baseline" was measured wrong; see the correction after this table |
+| Conformance suite, both registers | **< 60 s**, **not yet met: 65 s** | the "7 m 26 s baseline" was measured wrong; see the correction after this table. The metrics work plus a cheaper `props_from_fixtures` brought 91 s to 65 s, still short of the floor |
 | Steady-state RSS | **< 40 MB** | **target, never measured here.** The arithmetic is the argument — two 7,680-cell grids plus seven retained card surfaces plus ring buffers — and nothing in this repository reads the board's own RSS. Engine RSS is read and reported (`host_caps`, the adapters); board RSS has no instrument. |
 | CPU while idle | **< 0.5 %** of one core | **target, never measured here**, and the stated reason is a justification for the bound rather than evidence about it. The idle-session row above is the measurable half of the same claim: zero paints is what keeps this one plausible. |
 
@@ -775,8 +779,9 @@ earlier numbers, and the reason §7 quotes A/B deltas instead of profiles.
 retained surfaces), 4c (column declarations), 4d (the `Widget` protocol), 5 (registry, model, module
 contract, ComfyUI out of core) and 6 (keymap as data, the message loop, overlays, drain mode).
 Step 7 is part-made: the proxy's `/inflight` endpoint exists, the probe carries its table, the
-parsers reach a painted frame, `open shell` is bound, and Settings persists. What is left of step 7
-is the launch flow itself — see "Where step 7 stands" below.
+parsers reach a painted frame, `open shell` is bound, Settings persists, and **both plots are live** --
+the board samples its own history and the proxy credits output tokens, so the curves move (see "The
+live plots" below). What is left of step 7 is the launch flow itself -- see "Where step 7 stands".
 Where a step's measured result differs from the target set here, the difference is recorded in §7
 rather than the target being quietly rewritten.
 
@@ -834,6 +839,82 @@ grids from the revision before this one:
   region of the hue wheel nothing else occupies. It clears the same AA floors as the rest of the
   identities, `GRANDFATHERED` is now empty, and the guard that used to assert the collision
   exists asserts its absence instead.
+
+### The live plots, and what making them move actually required
+
+The operator's first sight of a live board was two charts that never changed. The cause was not the
+poll interval: `props_from_model()` starts from the fixture props and overrides what the report
+supplies, and it simply never overrode `rate_series` or `token_series`. Every live frame repainted the
+mockup's synthetic 240-point arrays beside genuinely live counters. It is the purest instance in this
+conversion of why the goldens cannot be the whole check -- when the wrong value is a constant, the
+approved picture and the live picture agree perfectly and both are green.
+
+Four decisions came out of fixing it, and each is load-bearing beyond the charts:
+
+- **History is the board's, not the proxy's.** No endpoint can answer "what was reserved ninety
+  seconds ago", so `DashboardModel.samples` is a ring of `Sample` the fold appends once per reading
+  (`ui.app.live.note_sample`). The proxy reports state; only the loop knows when it last asked.
+- **The sample cadence is the graph's resolution, not the poll's.** The axis is ten minutes across 240
+  points, so one column is 2.5 s (`SAMPLE_DT`), and a poll inside the same column records nothing and
+  asks for no paint. The counters keep their one-second interval because their stated reason is
+  legibility, not the plot. What this buys is M5 in its strictest form: time alone advances the plot,
+  and `apply` answers `paint` when a column is filled and `none` when it is not -- so the curves move
+  without the board regaining an idle timer.
+- **Plots are bucketed by time, not by index.** `resample` divides by index, which is right for the
+  fixture array and wrong for a polled one: a source that backs off to thirty seconds would slide
+  everything after the gap left, drawing a real spike at the wrong minute. `ui.flow.scale.bucket`
+  gives each column `window/points` seconds and leaves an unobserved column `None`, which the chart
+  already draws as blank.
+- **The proxy publishes a cumulative counter, never a rate.** `InFlightRegistry.output_tokens` is
+  settled per attempt through `credited_output`, the same function `Cost.credit` uses for the rate
+  ledger, so the two cannot disagree about what an attempt produced. A rate sampled between two polls
+  is lost; a total cannot be. The board differences it, clamping a negative delta (a proxy that
+  restarted) to zero rather than drawing the session's largest spike at the moment the least can be
+  said. Requests with no reported usage still count, from the character estimate, and
+  `output_tokens_unmeasured` is how the card says how much of the curve was never measured.
+
+`None` is carried all the way to the painter for a reason. Until the stack restarts onto this proxy
+revision, no token counter exists, and a board that read that as `0.0` would print a confident flat
+line -- indistinguishable from an idle session. So the throughput numeral, its peak and mean, and the
+plot's own tick labels are all *absent* rather than zero when nothing was measured.
+
+Two defects the work uncovered, both pre-existing and both now fixed:
+
+- **`resample` crashed on a bucket of nothing.** Its docstring promised that `None` renders as blank,
+  but `sum(bucket)` on an all-`None` slice is a `TypeError`. The mock arrays have no `None` and the
+  short-data path returns before bucketing, so no frame had ever built such a bucket. The live series
+  produces them on every board younger than its axis.
+- **Alarm ages reset on every poll.** `_fold_proxy` clears the board's derived alarms on the way out,
+  and `apply` then merged the freshly derived set against that cleared list, so `first_seen` restarted
+  once a second. The ALARMS card's `8s ago` column was therefore always wrong, and -- because the
+  changed tuple made `model.alarms != before.alarms` -- a completely unchanged board repainted every
+  poll. The idle-session test only held before because that fixture had no outstanding alarm at all.
+
+`tests/fixtures/proxy_report_captured.json` gained the `rates` block it had never carried (the proxy
+has always emitted it; the probe had never asked for it, which is why the out/min meter had no
+source). It deliberately still lacks the two token names: that is what an un-upgraded proxy sends,
+and it is the repository's only fixture for that state. **Re-capturing it needs care** -- the checked-in
+copy carries `"endpoint": "https://endpoint-redacted.invalid"`, and raw live bytes name the real
+provider host, which is not something to commit.
+
+The 28 golden frames were re-captured once for this work. 24 moved, in one column each and for one
+reason: the LANES `share` figures, which had been three rows divided by two different quantities
+(`docs` §8's standing decision was that the shared pool is the denominator for all three). The
+captured delta is `27.9% -> 52.4%` and `33.2% -> 15.7%`, and the three now sum to the 68.1% the
+CAPACITY card reports two cards away. Reversible by re-capturing from the previous revision.
+
+**The pool can be oversubscribed, and that is not an error.** A request priced at or above the
+provider's exclusive threshold is admitted alone *even though its own reservation exceeds the shared
+budget* -- the live proxy was read reporting 414,962 tokens reserved against a 332,500 allowance
+while one long-lane turn held the counter to itself. The mock picture peaks at 68.1%, so nothing in
+the approved set had ever drawn a value above its own limit line, and the first thing the live board
+did was expose two defects in that unexercised region: the plot's limit-line label sits on the row the
+trace reaches, and its amber went to 1.88:1 on the data fill underneath it (fixed by giving the label
+the same ground-aware ink the dashes already chose, `best_on` over the cell it lands on), and every
+figure above 100% needed to be printed rather than clamped -- `414,962 / 332,500` and `124.8%` are the
+truth, and a gauge that caps at 100% hides how far outside the allowance a lone request has gone.
+`tests/test_dashboard_board.py::AnOversubscribedPoolStillPaints` holds both, including that the trace
+crossing its ceiling still draws inside its frames.
 
 ### Step 0 — Freeze the spec (capture only, nothing to change)
 
@@ -958,15 +1039,21 @@ not a standing arrangement.
 Verification that must accompany any further change here, in the order that catches the most:
 
 ```sh
-python3 -m venv .venv && .venv/bin/pip install -r proxy/requirements.lock PyYAML
-.venv/bin/python -m unittest discover -s tests     # 2360 tests, ~3.5 min, OK with 40 skipped
+python3 -m venv .venv && .venv/bin/pip install -r proxy/requirements.in PyYAML
+.venv/bin/python -m unittest discover -s tests     # 2422 tests, ~3.4 min, OK with 40 skipped
 (cd tools && ../.venv/bin/python -m ui.audit.golden verify)                  # 28 frames, byte-exact
+(cd dashboard && python3 app.py --check)                                     # 19 checks, ~65 s
 (./dashboard/nerd ; ./dashboard/plain)                                        # both registers still paint
 ```
 
-`PyYAML` is not in the proxy's lock: `tests/test_ci_workflow.py` and
-`tests/test_isolated_python_modules.py` import it directly and nothing else pulls it, so installing
-the lock alone measures 2352 tests with `errors=2` instead of 2360.
+Install from `requirements.in`, not the lock, when PyYAML rides along: the lock carries
+`--require-hashes`, and one command naming both fails outright because the extra requirement has no
+hash to check (`ERROR: In --require-hashes mode, all requirements must have their versions pinned
+with ==`). Two separate `pip install` invocations work if you want the hashed set; `README.md`'s
+Validation section owns the canonical prerequisite line.
+
+`PyYAML` is a genuine second requirement, not a convenience: `tests/test_ci_workflow.py` and
+`tests/test_isolated_python_modules.py` import it directly and nothing else pulls it.
 
 Two traps worth knowing before the first edit. Narrowing the unittest filter hides regressions -- a
 `-p` pattern once concealed four of them, including the test that proves a fixed bug cannot return.
@@ -974,15 +1061,18 @@ And a missing dependency is only *half* loud: `tests/test_model_proxy.py` raises
 scope, so its rate, reservation, retry and route assertions thin out quietly, while
 `tests/test_local_proxy.py`, `tests/test_proxy_recovery.py`, `tests/test_ci_workflow.py` and
 `tests/test_isolated_python_modules.py` import `aiohttp`/`yaml` at module scope and fail the run
-outright. Measured on a dependency-free interpreter: `FAILED (failures=1, errors=4)`, 2045 tests
-counted instead of 2360. So a missing dependency reddens the suite -- but read *which* files
+outright. Measured on a dependency-free interpreter: `FAILED (failures=1, errors=4)`, 2104 tests
+counted instead of 2422. So a missing dependency reddens the suite -- but read *which* files
 vanished before believing a green run, and never name one of those modules directly to check,
 because a module-level `SkipTest` raised that way surfaces as a traceback rather than as a skip.
 
 Next slice, smallest first, each ending with the goldens byte-identical or a stated reason they
-moved: the `d_lanes` mock budget and footer lines, then `d_throughput`'s totals row (its data is
-already in `model.totals`), then the service-check ages on `d_stack`, then the events ticker. After
-those, step 7d and 7e -- the launcher and the launch flow -- which need a host with Docker.
+moved: the `d_lanes` conversation roll-up plus the throughput card's busy-window and latency rows
+(these need accumulators the board does not have yet), then the service-check ages on `d_stack`, then
+the events ticker reading `model.events`. After those, step 7d and 7e -- the launcher and the launch
+flow -- which need a host with Docker. `tools/proxy_stats.py --watch 1` is the writer the launcher
+will own; until it does, that command is the difference between a board that polls and a board that
+updates.
 
 ### The remaining mock figures, by name
 
@@ -990,32 +1080,53 @@ Six of the honesty defects found so far had one shape: a painter held a literal 
 correct because nothing ever fed it a different value. They surface only when real data reaches the
 screen, so this is the standing list of where that is still true -- checked by grep rather than by
 memory. The right-hand column says which kind of fix each needs, and they are not all the same: some
-only need a value threaded into the painter, and one needs an aggregation the model does not have
-yet.
+only need a value threaded into the painter, and one needs a figure no endpoint produces yet.
 
 | Where | Literal | The real value, and where it already is |
 | --- | --- | --- |
-| `d_lanes` reserved-meter pairs | per-lane `(held, cap)` table | **the plumbing exists; the painter does not consume it.** `DashboardModel.lane_held()` derives per-lane tokens by summing each live row's priced reservation, and its test asserts those sums equal `pool.reserved` exactly. Nothing in the app calls it yet -- only tests do. Before that field can be written, the meter's *meaning* has to be decided, because the mock table is not one quantity: `primary` and `long` are divided by their own lane reservation (262,144 / 965,536) while `subagent` is divided by the shared pool budget (332,500, not its own 66,500) -- all three under the caption "reserved against worst case". Two different claims in one column. **Decided: the shared pool budget is the denominator, for all three rows.** The test is that the rows must add up to something. `lane_held()` sums to `pool.reserved` exactly -- that is an invariant the model now enforces -- so dividing each row by the pool makes the three shares sum to the single percentage the CAPACITY card reports two cards away. Dividing by each lane's own ceiling breaks that: it would let a subagent holding 96,668 tokens read 145% against its 66,500 ceiling, and the three numbers would relate to no total the operator can see. The caption therefore changes from "reserved against worst case" to the shared-pool wording, which moves the golden frames, and the mock table's mix of denominators is a defect to correct rather than a picture to preserve. `LaneFacts.reservation` is the other trap: it is a lane's ceiling, so reading it for the numerator would paint every lane maxed out. |
-| `d_lanes` two footer lines | `965,536 worst case`, `332,500 in flight in total` | the agent lane's `reservation`; `pool.budget` |
-| `d_lanes` conversation line | `conversation 41a2   63 turns   1.24M in / 318k out   12 evictions` | the correlation key and per-conversation roll-up from `/inflight` (the proxy has no session identity -- see the note in `ui.source.inflight`) |
-| `d_throughput` totals line | `1,284 requests`, `12 retried`, `0 refused` | `model.totals`, already folded from `/inflight` |
-| `d_throughput` rate lines | `28.4 tok/s`, `peak 61.4`, `avg 22.1` | needs the token series, which is the one figure with no source yet |
+| `d_lanes` conversation line | `conversation 41a2   63 turns   1.24M in / 318k out   12 evictions` | the correlation key and a per-conversation roll-up neither endpoint produces. `/inflight` gives the key per live request and nothing else: turns, cumulative tokens and evictions per conversation are history, and history is the one thing the proxy does not keep. Needs a board-side accumulator keyed on `CorrelationKey.session`, which is the same job the sample ring now does for the plots |
+| `d_throughput` rate lines | `28.4 tok/s`, `peak 61.4`, `avg 22.1` | **sourced and wired.** The proxy credits output tokens per attempt (`InFlightRegistry.output_tokens`), `note_sample` differences the cumulative counter into a rate, and the card's numeral, peak and mean are three readings of the plotted series. `None` -- drawn as nothing at all -- when the counter is absent, which is every stack that has not yet restarted |
+| `d_throughput` busy window | `busy 18m 04s of 2h 14m`, `82% of the window idle` | session uptime is `SessionFacts`, and the proxy's `stats` has no busy-time counter |
+| `d_throughput` latency line | `first token p50 0.4s   p95 6.4s   p99 12.2s` | no source. `/inflight` reports per-request `header_ms` for requests still live, and nothing keeps a history of finished ones, so there is no distribution to take a percentile of. Either the proxy tallies them or the card drops the row |
 | `d_stack` service-check ages | `full tool pass 41m ago   quick 2h 13m ago` | the `service-check.log` the launcher already writes; needs a source, which exists as `service_check` in plan |
+| `d_header`, ticker | `up 2h 14m`, the three event lines | the header's uptime is launcher state, and the events are `model.events`, which the fold appends but the ticker does not yet read |
 
-`d_capacity` is absent from this table because it was the first of these fixed: it held the budget as
-a literal and multiplied the fraction back out for the reserved half, so the mock frame and the
+Fixed since this list was first written, and left here so the shape of the fix is reusable: both
+plots (`rate_series`, `token_series`) were fixture arrays that `props_from_model` never overrode, so
+every live frame repainted the mockup's synthetic curve; the LANES reserved meters and their share
+column divided two rows by a lane ceiling and one by the pool; the plot's own limit line was the
+literal `332`; the CAPACITY meters, counter tally, rate window, subagent ceiling and alone-price were
+mocks; and the throughput card's tallies were written out. All of them now read `PoolFacts`,
+`model.totals` or `model.stats`. `d_capacity` was the first of these fixed: it held the budget as a
+literal and multiplied the fraction back out for the reserved half, so the mock frame and the
 replayed frame displayed different numbers for one allowance and both passed.
 
-The test that pinned the fix deliberately asserts the reported *pair* rather than "the string 332,500
-appears nowhere". The broader assertion would have failed on these six rows and been narrowed until it
-passed, which is how an over-reach test turns a known gap into a hidden one.
+Two structural notes from that sweep, both of which outlive the list:
+
+- **The budget had three homes** (the `(reserved, budget)` pair on props, the LANES footer's own
+  literal, and the chart's `ceiling=332`). It now has one: `BoardProps.pool`, a `PoolFacts` that both
+  cards and the axis ceiling read. `tests/test_dashboard_board.py::_frame_at` patches that one object
+  and asserts all three places moved together, which is the assertion the goldens structurally cannot
+  make -- on the mock path every copy is 332,500, so the frames agree forever.
+- **Absence and zero are different claims, and the parsers were blurring both.** `/healthz` naming a
+  counter without its `context_budget` key produced a budget of 0 in silence (the gap
+  `tests/test_ui_source.py::AbsenceIsNotZero` used to characterise; it now pins the fix), and an
+  in-flight reply from before the token counter produced "0 requests, 0 tokens". Absent keys are now
+  reported in `missing`, `RequestTotals.as_mapping()` omits them, and the cards decline to print a
+  figure they never heard. `tests/fixtures/proxy_report_captured.json` is kept as such a reply on
+  purpose: it is the only fixture that exercises an out-of-date proxy, which is every stack's state
+  until it restarts.
+
+The test that pinned the first fix deliberately asserts the reported *pair* rather than "the string
+332,500 appears nowhere". The broader assertion would have failed on these six rows and been narrowed
+until it passed, which is how an over-reach test turns a known gap into a hidden one.
 
 ### Verifying this on a machine that has Docker
 
 Everything above was built and tested without one, which means the harness's own half of step 7 is
 the part I cannot claim. The commands below are the ones that close that gap; the first group is
-verified here, the second is a proposal written from reading the code, and it wants correcting from
-your run rather than trusting.
+verified here, and the live read is now verified too -- from inside the network rather than from the
+host, which is the point of the note under this list.
 
 Run them from the repository root with an interpreter that has the proxy's dependencies. The
 system Python on a developer machine usually does not, and the failure is only partly loud: a few
@@ -1024,14 +1135,30 @@ or `yaml` at module scope error the run. Compare the test count against the numb
 than trusting an `OK`.
 
 ```sh
-python3 -m venv .venv && .venv/bin/pip install -r proxy/requirements.lock PyYAML
-.venv/bin/python -m unittest discover -s tests              # OK, 2360 tests, 40 skipped
+python3 -m venv .venv && .venv/bin/pip install -r proxy/requirements.in PyYAML
+.venv/bin/python -m unittest discover -s tests              # OK, 2422 tests, 40 skipped
 (cd tools && ../.venv/bin/python -m ui.audit.golden verify) # PASS: 28 approved frames
+(cd dashboard && python3 app.py --check)                    # PASS: 19 checks, 0 problems
 ./dashboard/nerd ; ./dashboard/plain                        # the mockup, two registers
 ```
 
-Then, against a running stack, the one command that actually matters, because it is the only read of
-a live proxy this repository has never executed:
+**The live proxy read is no longer an unverified claim.** Both endpoints answer from inside the
+compose network, and the agent container is in it -- which is the same reason `/healthz` withholds the
+host log directory. So the probe can be run from in there with no `exec`, no `cp`, and no published
+port:
+
+```sh
+python3 tools/proxy_stats.py --report /tmp/proxy-report.json          # one poll
+python3 tools/proxy_stats.py --report /tmp/proxy-report.json --watch 1  # keep it current
+(cd tools && python3 -m ui.replay /tmp/proxy-report.json --show-missing)
+(cd dashboard && python3 app.py --tier plain --live /tmp/proxy-report.json)
+```
+
+Executed against a running stack, that returned `missing: engines` on a remote-only plan and the real
+policy figures, and `--watch` is what makes the second form a moving board: `--live` polls the file,
+and until the launcher owns a writer (step 7d) a one-shot probe leaves the board reporting the last
+moment somebody asked. The host-side `exec`/`cp` pair below is therefore still a *proposal* about a
+transport nobody has used, and item 5 remains the assumption to correct.
 
 ```sh
 docker compose exec -T kimi-agent \
@@ -1042,21 +1169,34 @@ docker compose cp kimi-agent:/tmp/proxy-report.json /tmp/proxy-report.json
 
 What to look for, in priority order:
 
-1. `missing` should name nothing except `engines` on a remote-only plan. Anything else — `counters`,
-   `lanes`, `stats`, `inflight` — means a field name in this repository disagrees with the proxy
-   actually running, which is the class of defect the captured fixture exists to prevent and the one
-   a hand-written fixture could hide forever.
-2. `pool` should show a non-zero budget. It used to read `0 / 0 (0.0%)` no matter what the proxy was
-   doing: `parse_pool` and `parse_lane` were reading a flat counter vocabulary (`context:budget`,
-   `active:long`, `limit:long`) that the proxy has never emitted, and both stayed green under test
-   because the scenario fixture had been transcribed from the same misreading as the parser. The
-   parsers now read the nested form and the per-lane figures come from the request table, since
-   three lanes share one counter and no depth of the snapshot says which lane a request arrived on.
+1. `missing` should name nothing except `engines` on a remote-only plan -- and, until the stack
+   restarts onto this revision, `inflight.totals.output_tokens` and
+   `inflight.totals.output_tokens_unmeasured`, because a proxy that predates the token counter does
+   not name it and the board declines to print a tally it never heard rather than a zero. Anything
+   else — `counters`, `lanes`, `stats`, `rates`, `inflight` — means a field name in this repository
+   disagrees with the proxy actually running, which is the class of defect the captured fixture exists
+   to prevent and the one a hand-written fixture could hide forever.
+2. `pool` should show a non-zero budget, and `rates` should carry the out/min window the CAPACITY
+   meter prints. `pool` used to read `0 / 0 (0.0%)` no matter what the proxy was doing: `parse_pool`
+   and `parse_lane` were reading a flat counter vocabulary (`context:budget`, `active:long`,
+   `limit:long`) that the proxy has never emitted, and both stayed green under test because the
+   scenario fixture had been transcribed from the same misreading as the parser. The parsers now read
+   the nested form and the per-lane figures come from the request table, since three lanes share one
+   counter and no depth of the snapshot says which lane a request arrived on. Absence is now reported
+   at key level as well: a shared counter that has lost `context_budget` or `reserved_context` appears
+   in `missing` rather than becoming a budget of 0 in calm colours, and the probe had never asked for
+   `rates` at all, so the rate window had no source until it did.
    `tests/fixtures/proxy_report_captured.json` is the live bytes this is checked against; if your
    `missing` list names a counter field, that file is the one that is out of date, and re-capturing
-   it is the fix.
-3. `requests` should list one row per live generation. Send a prompt, run the probe mid-turn, and
-   check the row's `lane`, `state` and `reservation` against what you expect that turn to be charged.
+   it is the fix -- **after re-applying its endpoint redaction.** The checked-in copy carries
+   `"endpoint": "https://endpoint-redacted.invalid"`, and the real reply names your provider host,
+   which is not something to commit.
+3. `requests` should list one row per live generation, and `totals.output_tokens` should climb after
+   one. Send a prompt, run the probe mid-turn, and check the row's `lane`, `state` and `reservation`
+   against what you expect that turn to be charged; then poll again once it finishes and the tally
+   should have moved by roughly the tokens it delivered. Two polls of that, a `--watch` file apart,
+   are what the throughput plot's rate is made from -- so one prompt is enough to see the curve leave
+   zero, and a `0.0` that never moves means the counter is not reaching the board.
 4. The probe exits 0 even when both endpoints refuse: it writes a report saying so rather than
    failing, because the board must distinguish "the proxy refused" from "the probe never ran". An
    `exec` that succeeds while the board shows nothing is expected, not a bug.
@@ -1092,6 +1232,15 @@ glyph-width layer, over codepoint samples at both `ambiguous=1` and `ambiguous=2
 assert the card rectangles are identical, which is M8 written as a test. What exists instead is the
 `resize ladder` check in `dashboard/spec.py`, which sweeps sizes for integrity (nothing crosses a
 border, no label loses its step) but never asks whether two paints at the *same* size agree.
+
+Two properties the live-path work added, at the level of the suite rather than the 19 picture checks,
+because neither is a property of a frame: **a card's figure follows its fact**, asserted by patching
+one `PoolFacts` and watching CAPACITY, LANES and the plot's own limit line move together
+(`tests/test_dashboard_board.py`), and **the live path paints what the report said**, asserted both
+ways -- a model with no history must paint no curve, and the frame must not contain the mockup's
+tallies (`tests/test_ui_replay.py::ThePlotsComeFromHistory`). The second pair is the direct
+descendant of the frozen-charts defect: a golden frame cannot catch a wrong value that is a constant,
+so the check has to be a substitution rather than a picture.
 
 ---
 

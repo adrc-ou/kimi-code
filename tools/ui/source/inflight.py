@@ -42,25 +42,37 @@ REQUIRED = ("id", "lane", "state", "age_seconds")
 
 @dataclasses.dataclass(frozen=True)
 class RequestTotals:
-    """Lifetime counts for this proxy process, as the in-flight endpoint reports them."""
+    """Lifetime counts for this proxy process, as the in-flight endpoint reports them.
+
+    Only the names the endpoint actually carried are returned by `as_mapping`, and the rest are
+    reported in `absent`. That is the whole reason this is a dataclass rather than a dict copy: a
+    proxy older than the token tally prints "0 requests this session" if a missing key and an empty
+    counter are the same thing, and the board would be stating a fact it never heard (M26).
+    """
 
     admitted: int = 0
     retried: int = 0
     completed: int = 0
     failed: int = 0
+    #: Cumulative output tokens, and how many attempts contributed an estimate to it because the
+    #: gateway reported no usage for them. Both are totals rather than rates: see
+    #: `InFlightRegistry`, which owns them.
+    output_tokens: int = 0
+    output_tokens_unmeasured: int = 0
+    absent: tuple[str, ...] = ()
+
+    NAMES = ("admitted", "retried", "completed", "failed", "output_tokens",
+             "output_tokens_unmeasured")
 
     @classmethod
     def parse(cls, block: Any) -> RequestTotals:
         raw = block if isinstance(block, Mapping) else {}
-        return cls(
-            admitted=as_int(raw.get("admitted")),
-            retried=as_int(raw.get("retried")),
-            completed=as_int(raw.get("completed")),
-            failed=as_int(raw.get("failed")),
-        )
+        present = {name: as_int(raw.get(name)) for name in cls.NAMES if name in raw}
+        return cls(absent=tuple(name for name in cls.NAMES if name not in raw), **present)
 
     def as_mapping(self) -> Mapping[str, int]:
-        return dataclasses.asdict(self)
+        return {name: value for name, value in dataclasses.asdict(self).items()
+                if name != "absent" and name not in self.absent}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -160,10 +172,16 @@ def parse_inflight(payload: Mapping[str, Any]) -> InFlightTable:
     if count != len(rows):
         missing.append(f"inflight.count:{count}!={len(rows)}")
 
+    totals = RequestTotals.parse(block.get("totals"))
+    # A tally the endpoint never named is a different statement from one that read zero, and it has
+    # to reach the board as absence: a proxy from before the token counter would otherwise be shown
+    # as a session that admitted nothing and generated nothing.
+    missing.extend(f"inflight.totals.{name}" for name in totals.absent)
+
     waiting = sum(1 for row in rows if row.state in {UNKNOWN, "waiting"})
     return InFlightTable(
         rows=tuple(rows),
-        totals=RequestTotals.parse(block.get("totals")),
+        totals=totals,
         missing=tuple(missing),
         waiting=waiting,
     )
