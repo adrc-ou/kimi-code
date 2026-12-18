@@ -179,7 +179,7 @@ class LiteralsStayInThePalette(unittest.TestCase):
         return found
 
     def test_no_colour_literal_outside_tier_one(self):
-        offenders = self._offenders([ROOT / "tools" / "ui", ROOT / "dashboard"])
+        offenders = self._offenders([ROOT / "tools" / "ui", ROOT / "tools" / "board"])
         self.assertEqual(offenders, [], "colour literal escaped the palette:\n  "
                                         + "\n  ".join(offenders))
 

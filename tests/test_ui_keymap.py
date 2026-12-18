@@ -9,6 +9,7 @@ proven falsifiable by breaking the table rather than trusted because a run came 
 """
 
 import sys
+import re
 import unittest
 from pathlib import Path
 
@@ -26,7 +27,7 @@ from ui.shell import keymap  # noqa: E402
 class LegendIsGenerated(unittest.TestCase):
     def test_the_board_has_no_literal_legend_left(self):
         """The footer must be derived. A literal would pass every other test here by coincidence."""
-        source = (ROOT / "dashboard" / "board.py").read_text()
+        source = (ROOT / "tools" / "board" / "cards.py").read_text()
         self.assertIn("legend_rows()", source,
                       "KEYS is no longer generated from the keymap")
         self.assertNotIn('KEYS = (["', source,
@@ -43,7 +44,8 @@ class LegendIsGenerated(unittest.TestCase):
 
     def test_every_binding_that_can_appear_does_appear_somewhere(self):
         """The other direction from the dead-key test: a handler nobody is told about is a hidden
-        feature. A binding may legitimately name no tier at all only if it is unconditional-absent,
+        feature. A binding may legitimately name no tier at all only if it is
+        unconditional-absent,
         which is not expressible here -- so every declared binding must surface somewhere."""
         never = [b.action for b in keymap.DASHBOARD
                  if all(b.label_at(tier) is None for tier in range(keymap.TIER_COUNT))]
@@ -110,8 +112,42 @@ class Falsifiability(unittest.TestCase):
             keymap.DASHBOARD = original
 
     def test_the_generated_legend_is_the_approved_one(self):
-        """The picture did not move when the literals were replaced by generation."""
+        """The footer in the golden store is the footer the table generates.
+
+        The store has been re-captured twice since the literals were replaced: once for the LANES
+        denominator, and once when Settings joined the legend. Both moves are recorded in
+        ``docs/dashboard-architecture.md`` -- this assertion is that the picture and the table
+        agree, not that either is frozen.
+        """
         self.assertEqual(golden.verify(), [])
+
+    def test_no_key_is_ever_cut_in_half(self):
+        """The rule the footer states for itself, asserted rather than trusted.
+
+        Adding a binding lengthens every tier it appears in, and at 80 columns with the session URL
+        on the same row the last rung cannot afford its own words. The answer has to be a shorter
+        form of the item, never a truncated one: `[q]` is a complete instruction and `[q] qu…` is a
+        fragment of one that could name anything.
+        """
+        from ui.flow.columns import even_widths
+        from ui.glyph.width import run_width
+
+        from board import cards as board
+
+        from ui.glyph.tier import PLAIN_G
+
+        offenders = []
+        for width in range(80, 321, 3):
+            for height in (24, 30, 38, 48, 58, 62, 96):
+                for line in board.draw_board(width, height, PLAIN_G).plain().split("\n"):
+                    if "\u2026" not in line:
+                        continue
+                    for item in line.split():
+                        if item.startswith("[") and "\u2026" in item and not item[1:2].isalnum():
+                            offenders.append((width, height, item))
+                    for item in re.findall(r"\[\w] [^\s\u2026]*\u2026", line):
+                        offenders.append((width, height, item))
+        self.assertEqual(offenders[:6], [], f"legend entries cut mid-word: {offenders[:6]}")
 
 
 if __name__ == "__main__":

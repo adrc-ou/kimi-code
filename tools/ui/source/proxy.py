@@ -3,9 +3,8 @@
 
 Pure by construction: `parse()` takes a decoded payload and returns facts, so the whole path from
 policy JSON to on-screen number is testable with a captured fixture and needs no running stack. That
-matters more here than it would elsewhere -- this data drives the alarms, so a misread field is
-not a
-cosmetic bug but a wrong claim about the operator's allowance.
+matters more here than it would elsewhere -- this data drives the alarms, so a misread field is not
+a cosmetic bug but a wrong claim about the operator's allowance.
 
 Two rules that come straight from M26. Estimates are kept honest by carrying the flag rather than by
 marking the display: `PoolFacts.estimated` says whether the reservation came from accounting or from
@@ -36,7 +35,14 @@ from ui.source.inflight import parse_inflight
 
 
 class ProxySource(Source):
-    """Reads the report the in-network probe leaves in the instance directory."""
+    """The file-backed half of the proxy read: a report `tools/proxy_stats.py` wrote.
+
+    The live board no longer uses this -- it calls the same `collect()` in-network, one source per
+    second, with no writer to wait on (`board.sources.NetworkProxySource`). This remains the path
+    that answers the *same* question out of a file, which is what makes `--replay` and `--live
+    REPORT` exercise the real fold against a captured session instead of a second, weaker code path.
+    Both carry `name = "proxy"` so the fold cannot tell them apart, and that is the point.
+    """
 
     name = "proxy"
     interval = 1.0

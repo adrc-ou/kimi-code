@@ -1,132 +1,51 @@
 #!/usr/bin/env python3
-"""The alternate screen as a resource the launcher owns for a whole run.
+"""The launcher's command-line face on the engine's screen ownership.
 
-Each interactive step is its own process -- that is what keeps a crash in a picker from taking the
-launcher with it -- so when every step borrowed the alternate screen itself the terminal left it and
-re-entered it once per question. Between two steps the user watched the launcher's ordinary printout
-scroll past, which reads as the interface falling over even though the next screen arrives a moment
-later. A modal that vanishes to prove it can come back is not a modal.
+The logic lives in :mod:`ui.shell.screen` -- the claim file, held mode, the notes spool, and why the
+mode is cbreak rather than raw. What is added here is the two things that belong to the launcher
+rather than to the drawing engine:
 
-So the borrowing moves up a level: ``start.sh`` runs ``enter`` before the flow and ``leave`` the
-moment the questions are over, and every step in between runs in *held* mode, where the terminal it
-touches is already the alternate screen. :class:`~tui.term.Terminal` reads :data:`HELD` and stops
-writing the two escapes that would hand the window back.
+``animate``/``--owner-pid``, which drive the one spinner the launcher owns over a waiting step, and
 
-Holding is not free, and the two costs are both handled here rather than in the launcher:
+the render lock from :mod:`tui.busy`, taken around every screen change so a spinner mid-frame cannot
+interleave with an ``ALT_OFF``.
 
-``enter`` only claims a screen it can give back. It is a no-op unless standard output is a terminal,
-and it says so by its exit status, so the launcher can fall back to per-step borrowing instead of
-painting escape codes into a log file.
-
-``leave`` runs from the launcher's ``cleanup`` trap as well as from the happy path, so it must be
-idempotent and must survive a step that died. ``enter`` records the borrow in a file for exactly
-that reason: the leave at the end of the loop and the leave in the trap are the same call, and only
-the first of them should write anything.
+Keeping this file a shim is what stops the claim filename, the notes filename and the held-mode
+sentinel from having two definitions -- a launcher and a step that disagree about which file records
+the borrow is a launch that leaves the operator in the alternate screen.
 """
 
 from __future__ import annotations
 
 import argparse
 import os
-import secrets
 import sys
-from pathlib import Path
 
 if __package__ in (None, ""):  # pragma: no cover - launched as a script, not imported
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-
     from tui import busy
-    from tui.cells import ALT_OFF, ALT_ON, CLEAR, HIDE_CURSOR, RESET, SHOW_CURSOR
-else:
-    # Imported as ``tools.tui.screen`` by the surfaces that ask whether the screen is held, where
-    # the repository root -- not ``tools/`` -- is what sits on the path.
+    from ui.shell import screen as engine
+elif __package__.startswith("tools."):
+    # Imported as ``tools.tui.screen``, where the repository root -- not ``tools/`` -- is on the
+    # path, so the engine is reached as a sibling package rather than an absolute one.
     from . import busy
-    from .cells import ALT_OFF, ALT_ON, CLEAR, HIDE_CURSOR, RESET, SHOW_CURSOR
-
-#: The environment variable a launcher sets for the children that share its borrowed screen.
-#: :class:`~tui.term.Terminal` reads it, so this module and that one agree on held mode without
-#: either importing the other's lifecycle logic.
-HELD = "HARNESS_TUI_SCREEN"
-
-# The same duality busy.py resolves: imported through ``tools.tui`` the parent package is on the
-# path, imported as ``tui`` (which is how the launcher's own module graph resolves it, and how
-# ``screen.py`` runs as a script) ``tools/`` is the root, so a relative ``..`` would escape it.
-if __package__ and __package__.startswith("tools."):
-    from ..private_file import write_private
+    from ..ui.shell import screen as engine
 else:
-    from private_file import write_private
+    # Imported as ``tui.screen``, which is how the launcher's own module graph resolves it.
+    from . import busy
+    from ui.shell import screen as engine
 
-#: The value that means "the screen is already borrowed; do not hand it back".
-HELD_VALUE = "held"
-#: Recorded by ``enter`` so a later ``leave`` knows whether there is anything to give back.
-#: Session material inside the instance runtime directory, cleared by the launcher's sweeper.
-CLAIM = busy.CLAIM
-#: Sentences said while the window belongs to the modal, kept for the launcher to read out when it
-#: hands the window back. Same directory and same reasoning as :data:`CLAIM`.
-NOTES = "launch-notes.log"
-
-
-def held(environ: dict[str, str] | None = None) -> bool:
-    """Whether this process is drawing into a screen the launcher borrowed."""
-    env = os.environ if environ is None else environ
-    return env.get(HELD, "").strip() == HELD_VALUE
-
-
-def note(*lines: str) -> None:
-    """Say one sentence, wherever the window happens to be.
-
-    A step that prints an ordinary line while the launcher holds the alternate screen is scrolling
-    the questions away, and the next frame paints over only part of it -- the launch ends up with
-    the operator's answers and the previous step's summary both on screen at once. So while the
-    screen is borrowed the sentence waits in :data:`NOTES` and the launcher reads it out after the
-    window comes back, which is where it used to land anyway.
-
-    Anything that cannot be spooled is printed instead. Losing the notice is bad; losing it twice,
-    because the file holding it was unwritable, is worse.
-    """
-    directory = os.environ.get("HARNESS_RUNTIME_DIR", "").strip()
-    if held() and directory:
-        try:
-            with open(os.path.join(directory, NOTES), "a", encoding="utf-8") as spool:
-                for line in lines:
-                    spool.write(line + "\n")
-            return
-        except OSError:
-            pass
-    for line in lines:
-        print(line)
-
-
-def claim_path(runtime_dir: str) -> str:
-    return os.path.join(runtime_dir, CLAIM)
-
-
-def _write(text: str) -> None:
-    sys.stdout.write(text)
-    sys.stdout.flush()
-
-
-def _claimed(runtime_dir: str) -> bool:
-    return bool(runtime_dir) and os.path.exists(claim_path(runtime_dir))
-
-
-def _claim(runtime_dir: str, on: bool) -> None:
-    """Record or clear the borrow, best effort.
-
-    The claim is a hint about whether a give-back is owed, not a lock: a runtime directory that
-    cannot be written means ``leave`` will not find a claim, and the launcher's own trap still
-    runs, which is the only place the screen is guaranteed back.
-    """
-    if not runtime_dir:
-        return
-    try:
-        if on:
-            write_private(Path(claim_path(runtime_dir)), secrets.token_hex(16))
-        else:
-            os.unlink(claim_path(runtime_dir))
-    except OSError:
-        pass
+#: Re-exported so the launcher and every step keep resolving these names from one definition.
+HELD = engine.HELD
+HELD_VALUE = engine.HELD_VALUE
+CLAIM = engine.CLAIM
+NOTES = engine.NOTES
+held = engine.held
+note = engine.note
+claim_path = engine.claim_path
+claimed = engine.claimed
+claim = engine.claim
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -147,27 +66,28 @@ def main(argv: list[str] | None = None) -> int:
         # writing the escapes would leave control codes in whatever file captured the output.
         return 1
 
-    if args.command == "enter":
-        with busy.rendering(args.runtime_dir):
-            busy.cancel(args.runtime_dir)
-            _write(ALT_ON + CLEAR + HIDE_CURSOR)
-            _claim(args.runtime_dir, True)
-        return 0
-
     if args.command == "animate":
         busy.animate(args.runtime_dir, sys.stdout, args.owner_pid)
         return 0
 
-    if not _claimed(args.runtime_dir):
-        # Either nothing was ever borrowed or an earlier give-back already returned it. Writing
-        # ALT_OFF blindly would be harmless here and wrong for one case: a launch that never
-        # entered the alternate screen but is exiting through the same trap.
+    # ``is_held=False``, always, for this command. ``HARNESS_TUI_SCREEN`` is set *for the children*
+    # of a launch that holds the screen, and the launcher that set it is the one process that does
+    # own the borrow -- reading its own environment here would make ``leave`` decide it was a
+    # borrower and give nothing back, stranding the operator in an alternate screen. The claim file
+    # is the authority for a CLI whose enter and leave are different processes.
+    #
+    # And deliberately ``borrow``/``release`` rather than ``enter``/``leave``: this command changes
+    # the window and nothing else. A short-lived process that took cbreak on the way out the door
+    # would leave the operator's own shell without echo or line discipline, which is the one side
+    # effect of a launcher that no amount of correct frame content excuses.
+    screen = engine.Screen(sys.stdout, is_held=False, directory=args.runtime_dir,
+                           serialize=busy.rendering)
+    if args.command == "enter":
+        # ``leave`` runs from the launcher's cleanup trap as well as from the happy path, so it must
+        # be idempotent and must survive a step that died -- which is what the claim is for.
+        screen.borrow()
         return 0
-    with busy.rendering(args.runtime_dir):
-        busy.cancel(args.runtime_dir)
-        _claim(args.runtime_dir, False)
-        _write(RESET + ALT_OFF + SHOW_CURSOR)
-    return 0
+    return 0 if screen.release() else 0
 
 
 if __name__ == "__main__":  # pragma: no cover - a terminal is not a test fixture

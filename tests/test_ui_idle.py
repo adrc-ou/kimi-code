@@ -57,9 +57,13 @@ class IdleSessionPaintsNothing(unittest.TestCase):
         pid, fd = pty.fork()
         if pid == 0:                       # child: become the dashboard, never touch the fd
             os.environ["TERM"] = "xterm-256color"
+            # ``-m board`` resolves the package from the path, and the test process runs from the
+            # repository root, so the child is told where ``tools/`` is before it is replaced.
+            os.environ["PYTHONPATH"] = str(ROOT / "tools")
             try:
-                os.execvp(sys.executable, [sys.executable, str(ROOT / "dashboard" / "app.py"),   # noqa: S606  (execing our own app under a pty; no shell, no user input)
-                                           "--tier", "nerd"])
+                # Execing our own app under a pty: fixed argv, no shell, no user input.
+                os.execvp(sys.executable,  # noqa: S606
+                          [sys.executable, "-m", "board", "--tier", "nerd"])
             except OSError:
                 os._exit(127)
         self.pid, self.fd = pid, fd

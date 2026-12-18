@@ -15,24 +15,24 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "dashboard") not in sys.path:
-    sys.path.insert(0, str(ROOT / "dashboard"))
+if str(ROOT / "tools") not in sys.path:
+    sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "tests"))
 import helpers  # noqa: E402
 
 helpers.add_tools_to_path()      # the board paints with ui.chroma and ui.glyph now
 
-import ansi  # noqa: E402
-import board  # noqa: E402
-import spec  # noqa: E402
+from ui.shell import emit  # noqa: E402
+from board import cards as board  # noqa: E402
+from board import spec  # noqa: E402
 from ui.chroma import tokens  # noqa: E402
 from ui.glyph import width  # noqa: E402
 from ui.glyph.tier import NF_G, PLAIN_G  # noqa: E402
 from ui.grid.canvas import Canvas  # noqa: E402
 from ui.widget import panel  # noqa: E402
 
-# The full ladder redraws several thousand boards; the suite samples it and `app.py
-# --check` runs the whole thing, so the deep sweep is still one command away.
+# The full ladder redraws several thousand boards; the suite samples it and
+# `python3 -m board --check` runs the whole thing, so the deep sweep is still one command away.
 FAST = (5, 19)
 
 
@@ -81,7 +81,7 @@ class TerminalEncoding(unittest.TestCase):
             for tier, g in (("nerd", NF_G), ("plain", PLAIN_G)):
                 cv = board.draw_board(W, H, g, draining=dr)
                 with self.subTest(shape=label, tier=tier):
-                    got = ansi.vm(ansi.paint(cv), W, H, base=cv.base)
+                    got = emit.vm(emit.paint(cv), W, H, base=cv.base)
                     self.assertEqual(
                         [[(c[0], c[1] or cv.base, c[2] or cv.base) for c in row]
                          for row in got],
@@ -91,7 +91,7 @@ class TerminalEncoding(unittest.TestCase):
     def test_truecolour_is_written_in_full(self):
         """A partial SGR would inherit the previous cell's surface across a jump."""
         cv = board.draw_board(160, 48, NF_G)
-        stream = ansi.paint(cv)
+        stream = emit.paint(cv)
         self.assertNotIn("\x1b[39m", stream)          # default foreground
         self.assertNotIn("\x1b[49m", stream)          # default background
         for chunk in stream.split("\x1b[")[1:]:
@@ -103,9 +103,9 @@ class TerminalEncoding(unittest.TestCase):
         big = board.draw_board(160, 48, NF_G)
         # The diff path is only valid at one size; a different frame must take the full
         # path, which is what `paint` does when the sizes disagree.
-        stream = ansi.paint(big, small)
-        self.assertIn(ansi.FRAME_BEGIN, stream)
-        self.assertEqual(ansi.vm(stream, 160, 48, base=big.base)[0][0][0], " ")
+        stream = emit.paint(big, small)
+        self.assertIn(emit.FRAME_BEGIN, stream)
+        self.assertEqual(emit.vm(stream, 160, 48, base=big.base)[0][0][0], " ")
 
 
 class GlyphTiers(unittest.TestCase):
@@ -322,7 +322,7 @@ def _frame_at(reserved, budget):
     forget to update, so a leftover literal in either card shows up here as a number that did not
     move.
     """
-    import board
+    from board import cards as board
     from ui.glyph.tier import NF_G
     from ui.model.dashboard import PoolFacts
 
@@ -362,6 +362,58 @@ class TheCapacityFiguresAreNotReconstructed(unittest.TestCase):
         self.assertNotIn("╌╌╌ 332k", out, "the plot still draws its own limit line")
 
 
+class AlarmAgesAreFormatted(unittest.TestCase):
+    """A live alarm's age is a float, and it used to reach the screen as one.
+
+    The card rendered `f"{age}s"`, which looks tidy against the mock picture's integer ages and
+    printed `4.839706295999349s` on a real board -- in a column whose width had been measured from
+    that same raw string, so a seventeen-character number stole the room the condition's own name
+    was drawn in. The summary row beneath the list had the matching defect: it said "newest 8s ago /
+    oldest 51s" from the fixture whatever the rows above it were.
+    """
+
+    def frame(self, ages, **over):
+        rows = tuple((f"condition {n}", (f"detail {n}",) * 3, age)
+                     for n, age in enumerate(ages))
+        props = dataclasses.replace(board.props_from_fixtures(), alarms=rows, **over)
+        return board.draw_board(160, 48, NF_G, p=props).plain()
+
+    def test_a_fractional_age_is_not_dumped_on_the_screen(self):
+        out = self.frame([4.839706295999349])
+        self.assertIn("4s", out)
+        self.assertNotIn("4.839706295999349", out, "a raw float reached the terminal again")
+
+    def test_the_age_column_never_grows_past_a_legible_figure(self):
+        # `age_w` is measured from the same strings that get drawn: a column reserved for `51s` and
+        # filled with `1m30s` would clip, and one reserved for seventeen digits is a clipped label.
+        out = self.frame([0.00042470199696253985, 4.839706295999349, 7_000.0])
+        self.assertRegex(out, r"condition 0\s+0s")
+        self.assertIn("1h56m", out)
+        self.assertNotRegex(out, r"\d\.\d{5,}s")
+
+    def test_the_summary_row_follows_the_rows_it_sums_up(self):
+        # At 160 columns the alarms card is ~30 wide, so `cells` takes the short rung of each
+        # column:
+        # `1m30s ago` and `10m00s` rather than "newest …/oldest …". Which rung is chosen is the
+        # ladder's business; that the *figures* are the rows' is this test's.
+        out = self.frame([600.0, 90.0])
+        self.assertIn("10m00s", out, "the oldest alarm is not the oldest row")
+        self.assertIn("1m30s ago", out, "the newest alarm is not the newest row")
+        self.assertNotIn("51s", out, "the fixture's ages are still on the card")
+
+    def test_the_mock_pictures_ages_reproduce_the_approved_words(self):
+        # The derivation has to land on the frame the operator approved, or the goldens are the only
+        # thing that would tell -- and this asserts the reason they match, not just that they do.
+        out = board.draw_board(160, 48, NF_G, p=board.props_from_fixtures()).plain()
+        self.assertTrue(("newest 8s ago" in out or "8s ago" in out), out[:400])
+        self.assertTrue(("oldest 51s" in out or "51s" in out), out[:400])
+
+    def test_an_acknowledged_count_replaces_the_claim_that_none_are(self):
+        out = self.frame([14.0, 33.0], alarm_acked=2)
+        self.assertIn("2 ack", out)
+        self.assertNotIn("none ack", out)
+
+
 class TheLanesCardSharesThePoolsNumber(unittest.TestCase):
     """The LANES footer named a budget of its own, next to the CAPACITY card naming one.
 
@@ -390,7 +442,7 @@ class TheLanesCardSharesThePoolsNumber(unittest.TestCase):
 
     def test_the_rate_window_and_ceiling_are_the_plan_s(self):
         """The two remaining pool-derived figures on the card, at a size that shows them."""
-        import board
+        from board import cards as board
         from ui.glyph.tier import NF_G
         from ui.model.dashboard import PoolFacts
 
@@ -418,7 +470,7 @@ class AnOversubscribedPoolStillPaints(unittest.TestCase):
     def over(self, size=(232, 58)):
         import dataclasses
 
-        import board
+        from board import cards as board
         from ui.glyph.tier import NF_G
 
         props = board.props_from_fixtures()
@@ -462,7 +514,7 @@ class ALimitNobodyStatedIsNotPainted(unittest.TestCase):
     def frame(self, **changes):
         import dataclasses
 
-        import board
+        from board import cards as board
         from ui.glyph.tier import NF_G
 
         props = board.props_from_fixtures()

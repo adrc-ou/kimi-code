@@ -110,11 +110,11 @@ class BusyTests(unittest.TestCase):
         previous = os.umask(0o000)
         self.addCleanup(os.umask, previous)
         (self.root / busy.CLAIM).unlink()
-        screen._claim(str(self.root), True)
+        screen.claim(str(self.root), True)
         mode = stat.S_IMODE(Path(screen.claim_path(str(self.root))).stat().st_mode)
         self.assertEqual(mode, 0o600, "the claim is private, like the state file beside it")
         self.assertTrue(busy.claim(str(self.root)), "the reader accepts what the writer wrote")
-        screen._claim(str(self.root), False)
+        screen.claim(str(self.root), False)
         self.assertFalse((self.root / busy.CLAIM).exists())
 
 

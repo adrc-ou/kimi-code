@@ -2,9 +2,9 @@
 
 The design phase asked how the dashboard would source its information and wondered whether reading
 the logs would be enough. This answers the second half: the numbers do not come from the logs at
-all,
-they come from the proxy's own policy endpoint, and here they travel from a payload on disk, through
-the same parsers and painters the live board will use, to specific cells in a specific frame.
+all, they come from the proxy's own policy endpoint, and here they travel from a payload on disk,
+through the same parsers and painters the live board will use, to specific cells in a specific
+frame.
 
 Two directions are asserted. A payload's value appears -- otherwise nothing is proven -- and
 *changing only that value changes the frame*, which is the assertion that rules out a coincidence
@@ -12,9 +12,8 @@ where the mockup happened to show a similar number. The mock pool figure is 68.1
 68.09%, so a test that only checked for the first would pass with replay completely disconnected.
 
 Also asserted: the big percentage is drawn as a smblock figure, not text. A grep for "68.1%" over
-the
-frame finds nothing and that is correct, which is exactly the sort of thing a naive test gets wrong
-twice -- once by passing for the wrong reason, once by failing for one.
+the frame finds nothing and that is correct, which is exactly the sort of thing a naive test gets
+wrong twice -- once by passing for the wrong reason, once by failing for one.
 """
 
 import json
@@ -95,9 +94,9 @@ class ReplayPaintsReportData(unittest.TestCase):
             path = handle.name
         try:
             res = subprocess.run(
-                [sys.executable, str(ROOT / "dashboard" / "app.py"), "--tier", "nerd",
+                [sys.executable, "-m", "board", "--tier", "nerd",
                  "--replay", path, "--snapshot", "160x48", "--format", "text"],
-                capture_output=True, text=True, check=True, cwd=ROOT, timeout=120)
+                capture_output=True, text=True, check=True, cwd=ROOT / "tools", timeout=120)
             return res.stdout
         finally:
             Path(path).unlink(missing_ok=True)
@@ -105,8 +104,8 @@ class ReplayPaintsReportData(unittest.TestCase):
 
 class TheModelBridgeIsHonest(unittest.TestCase):
     def test_props_from_model_only_claims_the_fields_the_report_has(self):
-        sys.path.insert(0, str(ROOT / "dashboard"))
-        import board
+        sys.path.insert(0, str(ROOT / "tools"))
+        from board import cards as board
         from ui.replay import model_from_report
 
         props = board.props_from_model(model_from_report(_payload())[0])
@@ -120,8 +119,8 @@ class TheModelBridgeIsHonest(unittest.TestCase):
         self.assertEqual({row[0] for row in props.requests}, {"long", "sub"})
 
     def test_a_report_without_a_table_paints_no_rows_rather_than_the_mockup(self):
-        sys.path.insert(0, str(ROOT / "dashboard"))
-        import board
+        sys.path.insert(0, str(ROOT / "tools"))
+        from board import cards as board
         from ui.replay import model_from_report
 
         doc = _payload()
@@ -131,8 +130,8 @@ class TheModelBridgeIsHonest(unittest.TestCase):
                          "a placeholder stood in for a fact the report did not carry")
 
     def test_a_report_with_a_table_paints_that_table_and_no_other(self):
-        sys.path.insert(0, str(ROOT / "dashboard"))
-        import board
+        sys.path.insert(0, str(ROOT / "tools"))
+        from board import cards as board
         from ui.replay import model_from_report
 
         captured = json.loads(
@@ -157,7 +156,7 @@ class TheModelBridgeIsHonest(unittest.TestCase):
         expected field present: the field names in it are evidence about the program, not about
         what someone expected the program to say.
         """
-        sys.path.insert(0, str(ROOT / "dashboard"))
+        sys.path.insert(0, str(ROOT / "tools"))
         from ui.replay import model_from_report
 
         captured = json.loads(
@@ -168,19 +167,18 @@ class TheModelBridgeIsHonest(unittest.TestCase):
             missing,
             # `engines` is a remote-only plan, which genuinely has none. The token pair is
             # absent for a different and more interesting reason: this file is bytes from a proxy
-            # that predates
-            # the counter, and it is kept that way deliberately. It is the only test fixture in the
-            # repository that exercises "an older proxy answered", which is the state every stack is
-            # in the hour before it restarts -- and the case where a card must print nothing rather
-            # than a zero.
+            # that predates the counter, and it is kept that way deliberately. It is the only test
+            # fixture in the repository that exercises "an older proxy answered", which is the state
+            # every stack is in the hour before it restarts -- and the case where a card must print
+            # nothing rather than a zero.
             ("engines", "inflight.totals.output_tokens",
              "inflight.totals.output_tokens_unmeasured"),
             "the captured report should disagree with the parsers in named, explicable ways only",
         )
 
     def test_a_zero_budget_does_not_divide_by_zero(self):
-        sys.path.insert(0, str(ROOT / "dashboard"))
-        import board
+        sys.path.insert(0, str(ROOT / "tools"))
+        from board import cards as board
         from ui.replay import model_from_report
 
         props = board.props_from_model(model_from_report({"counters": {}, "lanes": {}})[0])
@@ -191,8 +189,8 @@ class AlarmsReachTheCard(unittest.TestCase):
     """A derived alarm must land on the ALARMS card, or the fold is a private diary entry."""
 
     def props_with(self, *alarms):
-        sys.path.insert(0, str(ROOT / "dashboard"))
-        import board
+        sys.path.insert(0, str(ROOT / "tools"))
+        from board import cards as board
         from ui.replay import model_from_report
 
         model, _missing = model_from_report(_payload())
@@ -242,8 +240,8 @@ class TheTokenIsOnTheScreen(unittest.TestCase):
     """
 
     def props_with(self, session=None):
-        sys.path.insert(0, str(ROOT / "dashboard"))
-        import board
+        sys.path.insert(0, str(ROOT / "tools"))
+        from board import cards as board
         from ui.replay import model_from_report
 
         model, _missing = model_from_report(_payload())
@@ -269,8 +267,8 @@ class TheTokenIsOnTheScreen(unittest.TestCase):
         `plan` decides between one footer row and two partly by measuring the token, so a header
         that painted the real string while laying out against the mock would clip the legend.
         """
-        sys.path.insert(0, str(ROOT / "dashboard"))
-        import board
+        sys.path.insert(0, str(ROOT / "tools"))
+        from board import cards as board
 
         # 90 columns: the placeholder leaves the legend one row, a long token buys a second.
         narrow = board.plan(90, 30, False, token="x" * 20)[2]["footer"]
@@ -288,8 +286,8 @@ class TheStackCardSaysWhatTheStackDid(unittest.TestCase):
     """
 
     def props_with(self, *services):
-        sys.path.insert(0, str(ROOT / "dashboard"))
-        import board
+        sys.path.insert(0, str(ROOT / "tools"))
+        from board import cards as board
         from ui.model.dashboard import ServiceFacts
         from ui.replay import model_from_report
 
@@ -304,8 +302,8 @@ class TheStackCardSaysWhatTheStackDid(unittest.TestCase):
         self.assertEqual([row[1] for row in props.services], [True, False])
 
     def test_a_failing_service_changes_the_drawn_frame(self):
-        sys.path.insert(0, str(ROOT / "dashboard"))
-        import board
+        sys.path.insert(0, str(ROOT / "tools"))
+        from board import cards as board
         from ui.glyph.tier import NF_G
 
         quiet = self.props_with(("kimi-agent", "ok"), ("searxng", "ok"))
@@ -317,8 +315,8 @@ class TheStackCardSaysWhatTheStackDid(unittest.TestCase):
 
     def test_the_mock_picture_is_unchanged_by_the_wiring(self):
         """The golden grids are the contract; the mock roster must survive the refactor exactly."""
-        sys.path.insert(0, str(ROOT / "dashboard"))
-        import board
+        sys.path.insert(0, str(ROOT / "tools"))
+        from board import cards as board
 
         props = board.props_from_fixtures()
         self.assertEqual([row[0] for row in props.services],
@@ -357,14 +355,14 @@ class ThePlotsComeFromHistory(unittest.TestCase):
                       output_tokens=None, tokens_per_second=tokens_per_second)
 
     def props(self, model):
-        sys.path.insert(0, str(ROOT / "dashboard"))
-        import board
+        sys.path.insert(0, str(ROOT / "tools"))
+        from board import cards as board
 
         return board.props_from_model(model, at=self.AT)
 
     def test_a_board_with_no_history_paints_no_curve(self):
-        sys.path.insert(0, str(ROOT / "dashboard"))
-        import board
+        sys.path.insert(0, str(ROOT / "tools"))
+        from board import cards as board
 
         props = self.props(self.model_with())
         self.assertEqual(set(props.rate_series), {None})
@@ -398,7 +396,7 @@ class ThePlotsComeFromHistory(unittest.TestCase):
     def test_a_live_frame_does_not_restate_the_mockups_tallies(self):
         import dataclasses
 
-        import board
+        from board import cards as board
         from ui.glyph.tier import NF_G
         from ui.model.dashboard import PoolFacts
 
@@ -434,7 +432,7 @@ class ThePlotsComeFromHistory(unittest.TestCase):
         and an operator who cannot tell "nothing happened" from "nobody measured" has to guess which
         card to believe (M16, M26).
         """
-        import board
+        from board import cards as board
         from ui.glyph.tier import NF_G
 
         props = self.props(self.model_with(samples=[self.sample(self.AT)]))

@@ -4,12 +4,10 @@ Four claims, in descending order of how likely they are to rot.
 
 **Core names no module.** M4's whole argument is "extensibility is a registry, not an `if`", and the
 board violated it in one specific place: `d_module` contained ComfyUI's name, version, restart
-action
-and queue facts as Python. A grep is a weak-looking test, but it is the only one that catches the
-regression that matters here -- someone adding `if module_id == "comfyui"` six months from now --
-and
-it is the cheapest permanent guarantee available. It is scoped to tracked source, not to the whole
-checkout, so a module's own files naming themselves (which is correct) do not trip it.
+action and queue facts as Python. A grep is a weak-looking test, but it is the only one that catches
+the regression that matters here -- someone adding `if module_id == "comfyui"` six months from now
+-- and it is the cheapest permanent guarantee available. It is scoped to tracked source, not to the
+whole checkout, so a module's own files naming themselves (which is correct) do not trip it.
 
 **A declaration renders.** The manifest is parsed into a surface, and that surface paints a card.
 Compared against the approved picture, this is what proved the relocation preserved the layout:
@@ -53,7 +51,7 @@ from ui.widget.modulecard import ModuleRow, ModuleSurface, module_card  # noqa: 
 #: Where a module may legitimately name itself. Anything else naming a module is the coupling this
 #: suite exists to catch.
 MODULE_IDS = ("comfyui", "ComfyUI")
-CORE_DIRS = ("tools/ui", "dashboard", "tools/tui", "proxy", "scripts")
+CORE_DIRS = ("tools/ui", "tools/board", "tools/tui", "proxy", "scripts")
 EXEMPT_NAMES = ("module_surface.py", "test_ui_module_surface.py")
 
 
@@ -97,11 +95,10 @@ class CoreNamesNoModule(unittest.TestCase):
                 # Searched through the syntax tree with docstrings removed, not through the text.
                 # Core explaining in a comment or a docstring that it *used to* contain ComfyUI is
                 # documentation of the exact coupling this test prevents; a scanner that flagged
-                # that
-                # prose would be argued out of existence inside a week. What counts is a module id
-                # reaching the code -- a string constant compared against, a dict key, a name. Note
-                # that docstrings must be stripped explicitly: they are ordinary string constants in
-                # the AST, so ast.dump alone still sees every one of them.
+                # that prose would be argued out of existence inside a week. What counts is a module
+                # id reaching the code -- a string constant compared against, a dict key, a name.
+                # Note that docstrings must be stripped explicitly: they are ordinary string
+                # constants in the AST, so ast.dump alone still sees every one of them.
                 code = ast.dump(_code_only(ast.parse(path.read_text(encoding="utf-8"))))
                 for needle in MODULE_IDS:
                     if needle.lower() in code.lower():
@@ -290,8 +287,8 @@ class TheLoaderIsTestable(unittest.TestCase):
                 "rows": [{"ink": "detail", "columns": [["x"]]}]}})
             out = subprocess.run(
                 [sys.executable, "-c",
-                 "import json,os,sys; sys.path[:0]=[os.environ['R']+'/dashboard',"
-                 "os.environ['R']+'/tools']; import board;"
+                 "import json,os,sys; sys.path[:0]=[os.environ['R']+'/tools'];"
+                 "from board import cards as board;"
                  "print(json.dumps(list(board.REGISTRY.ids())))"],
                 capture_output=True, text=True, check=True, cwd=ROOT,
                 env={**os.environ, "R": str(ROOT), "HARNESS_MODULES_DIR": str(tmp)})

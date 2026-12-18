@@ -1,22 +1,32 @@
 #!/usr/bin/env python3
-"""Who this session is: the URL and bearer token Kimi announced, and the facts the launcher knows.
+"""Who this session is: the URL Kimi announced, and the facts the launcher knows.
 
-Two rules shape this module, and they pull in opposite directions.
+Three rules shape this module, and the second used to contradict the first.
 
-**The token is shown, not hidden.** An operator pasting a session into another window, or reading it
+**The URL is shown, not hidden.** An operator pasting a session into another window, or reading it
 off a second monitor, needs the string in plain text. Masking it on a terminal that is already the
 same trust boundary as the browser tab buys nothing and costs the operator a lookup every time.
 
-**It is never written down.** `tools/open_kimi_browser.py` states the rule for the authenticated
-URL -- capture the logs in memory, do not copy them into a new file or diagnostic -- and a
-long-lived board that persisted what it parsed would breach that further than the one-shot browser
-opener ever does. So the facts arrive through a `fetch` callback the launcher supplies, and nothing
-here takes a path to write to. That is also what makes it testable: the banner text is the input.
+**It is never written down.** `tools/open_kimi_browser.py` states the rule for the authenticated URL
+-- capture the logs in memory, do not copy them into a new file or diagnostic -- and a long-lived
+board that persisted what it parsed would breach that further than the one-shot browser opener ever
+does. So the facts arrive through a `fetch` callback the launcher supplies, and nothing here takes a
+path to write to. That is also what makes it testable: the banner text is the input.
 
-The token is not re-read. Kimi mints it when the agent starts and the harness tears the container
-down when the board exits, so a second read could only ever find a different session's banner or
-nothing at all -- and showing a stale token as current is the failure mode worth designing against.
-One read, then held.
+**The second rule won, once the board moved inside the container.** Reading `compose logs` in memory
+was only ever possible on the host, and the board now runs in the agent container, so the only way
+to give it the token was to write it into a file that container can read -- persisting a credential
+past the one process that needs it, which is the thing the rule exists to prevent. So the collector
+hands over the URL with its fragment removed (`tools/harness_snapshot.py`), this module's `token_of`
+stays exactly as it is for a host-side reader, and the board's footer names *where* the session is.
+The full authenticated URL is still one command away on the host -- `docker compose logs
+kimi-agent`, or the browser the launcher already opened -- which is the lookup worth paying for a
+credential that stops being copied around.
+
+The token is not re-read either way. Kimi mints it when the agent starts and the harness tears the
+container down when the board exits, so a second read could only ever find a different session's
+banner or nothing at all -- and showing a stale token as current is the failure mode worth designing
+against. One read, then held.
 """
 
 from __future__ import annotations

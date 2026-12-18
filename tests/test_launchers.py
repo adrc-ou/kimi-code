@@ -115,12 +115,16 @@ class LauncherTests(unittest.TestCase):
                 ROOT / tree, self.root / tree, ignore=shutil.ignore_patterns("weights")
             )
         # The module picker renders through the shared modal engine, so a launcher fixture has to
-        # carry it: tools/modules.py is run as a script, which puts tools/ alone on the path.
-        shutil.copytree(
-            ROOT / "tools" / "tui",
-            self.root / "tools" / "tui",
-            ignore=shutil.ignore_patterns("__pycache__"),
-        )
+        # carry it: tools/modules.py is run as a script, which puts tools/ alone on the path. And
+        # since the launch flow's screen ownership moved into ui.shell, `tui` no longer stands
+        # alone -- it reads the claim-file name and the held-mode sentinel from the engine, so a
+        # fixture that stages one without the other fails at import rather than in behaviour.
+        for tree in ("tui", "ui"):
+            shutil.copytree(
+                ROOT / "tools" / tree,
+                self.root / "tools" / tree,
+                ignore=shutil.ignore_patterns("__pycache__"),
+            )
         # Last, so a tree the fixture staged deliberately is never a collision: tools/local_llm.py
         # imports the shared local-engine vocabulary from proxy/ and tools/capacity.py needs the
         # local_engines package, and a launcher that cannot import them fails inside start.sh.
@@ -573,12 +577,15 @@ class WorkspaceChoiceTests(unittest.TestCase):
         (self.root / "tools").mkdir(parents=True, exist_ok=True)
         for name in ("workspace_registry.py", "workspace_choice.py", "private_file.py"):
             shutil.copy2(ROOT / "tools" / name, self.root / "tools" / name)
-        shutil.copytree(
-            ROOT / "tools" / "tui",
-            self.root / "tools" / "tui",
-            ignore=shutil.ignore_patterns("__pycache__"),
-            dirs_exist_ok=True,
-        )
+        for tree in ("tui", "ui"):
+            # See the note in the launcher fixture above: `tui` reads screen-ownership names from
+            # `ui.shell`, so the two are staged together or the launcher dies on import.
+            shutil.copytree(
+                ROOT / "tools" / tree,
+                self.root / "tools" / tree,
+                ignore=shutil.ignore_patterns("__pycache__"),
+                dirs_exist_ok=True,
+            )
         self.home = self.base / "home"
         self.home.mkdir(parents=True, exist_ok=True)
         self.env = {
@@ -1176,6 +1183,73 @@ class RetiredEntrypointTests(unittest.TestCase):
             if where == "tests/test_launchers.py":
                 continue  # this test, and only this one
             self.assertNotIn("doctor.sh", text, f"{where} still points at ./doctor.sh")
+
+
+
+class DashboardHandoffTests(unittest.TestCase):
+    """`start.sh`'s last act, asserted on the text because nothing short of Docker reaches it.
+
+    The launcher's fixture stops at the version probe: the stub docker refuses any `compose up`, so
+    no test in this file has ever executed the lines that start the collector, run the board, or
+    interpret its exit status. That leaves the launch's most consequential seconds unverified by
+    behaviour, and two of them are the kind of thing that fails silently in the field:
+
+    **`set -e` and `$?` on the following line do not mix.** A bare command that exits non-zero ends
+    the script there, before `status=$?` is ever reached, so the "keep the stack up when the board
+    could not be drawn" branch cannot run -- the launcher would tear the session down on precisely the
+    path written to preserve it.
+
+    **A background process that is not in `cleanup`'s list outlives the launch.** Two new pids join
+    the wait, and a loop that names one but not the other is invisible until someone's collector is
+    still running an hour after their stack is not.
+    """
+
+    START = (ROOT / "start.sh").read_text()
+
+    def test_the_board_status_is_captured_without_tripping_errexit(self):
+        line = self.START.index("python3 -m board --live")
+        statement = self.START[line - 200:line + 200]
+        self.assertIn("|| board_status=$?", statement,
+                      "a bare exec under `set -e` ends the launcher before it can read the status")
+        self.assertIn("board_status=0", self.START,
+                      "the success path has to leave the variable set, not unset")
+
+    def test_the_stack_is_left_running_when_the_board_cannot_paint(self):
+        # The asymmetry is the contract: 0 stops the harness, anything else keeps it up.
+        self.assertIn('if [[ "${board_status}" != 0 ]]; then', self.START)
+        self.assertIn("the harness is still running", self.START)
+        self.assertIn("exit 0", self.START[self.START.index('board_status}" != 0'):],
+                      "a confirmed q has to reach the teardown")
+
+    def test_both_dashboard_processes_are_reaped_by_cleanup(self):
+        # Scoped to `cleanup`, which is the function that owns the teardown; the watchdog and the
+        # module helpers iterate over pids too and are not what this is about.
+        body = self.START[self.START.index("cleanup() {"):]
+        body = body[:body.index("\n}\n")]
+        loops = [line for line in body.split("\n") if line.strip().startswith("for pid in")]
+        self.assertEqual(len(loops), 2,
+                         "cleanup is supposed to kill every pid in one loop and wait in another")
+        for loop in loops:
+            for name in ("${SNAPSHOT_PID}", "${MODULE_WATCH_PID}"):
+                self.assertIn(name, loop, f"{name} is neither killed nor waited on")
+        for name in ("SNAPSHOT_PID=", "MODULE_WATCH_PID="):
+            self.assertIn(name, self.START, f"{name} is declared but never assigned")
+
+    def test_a_board_cannot_be_entered_without_a_terminal(self):
+        # A pipe cannot hold a frame, and `screen.py` refuses to write escapes into one; entering the
+        # board anyway would leave an operator with a silent launcher.
+        self.assertIn('[[ -t 1 && "${non_interactive}" != true ]]', self.START)
+
+    def test_the_collector_the_launcher_names_exists(self):
+        # The board's host facts come from this file; a rename that updates one side leaves the
+        # launcher redirecting a Python traceback into a log nobody reads.
+        self.assertIn("python3 tools/harness_snapshot.py", self.START)
+        self.assertTrue((ROOT / "tools" / "harness_snapshot.py").exists())
+
+    def test_the_launch_no_longer_tells_anyone_to_press_ctrl_c(self):
+        # Ctrl-C is the fallback now, not the advertised way out, and the board says `q` instead. The
+        # two may not both be printed as the primary instruction.
+        self.assertNotIn("Press Ctrl-C to stop everything", self.START)
 
 
 if __name__ == "__main__":

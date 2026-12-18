@@ -4,7 +4,7 @@ These are not unit tests of internals. Each one asserts something about the pict
 that no glyph crosses a card border, that a chart actually drew its axis, that the two
 glyph tiers occupy identical cells, that every frame survives the round trip through the
 terminal encoding -- and each exists because that specific thing went wrong during
-design and nothing else noticed. The build runs them; ``python3 app.py --check`` runs
+design and nothing else noticed. The build runs them; ``python3 -m board --check`` runs
 them too, so the deliverable can be verified on a machine that has never seen this repo.
 
 Both modules are imported wholesale on purpose: a checker that names each helper it
@@ -14,8 +14,8 @@ the one place where reaching for everything is clearer than enumerating it.
 
 from __future__ import annotations
 
-import ansi
-from board import *  # noqa: F401,F403
+from ui.shell import emit
+from board.cards import *  # noqa: F401,F403
 from ui.audit.picture import *  # noqa: F401,F403
 
 # The board's vocabulary is split across `ui` by layer; the checker's whole argument is that it sees
@@ -38,8 +38,7 @@ from ui.widget.panel import *  # noqa: F401,F403
 
 
 def frames():
-    """(label, canvas) for every shape the spec was approved at, both tiers, both
-    alarm states.
+    """(label, canvas) for every shape the spec was approved at, both tiers, both alarm states.
 
     The calm state is a shape the board takes, not a colour it wears: the `--quiet`
     frame leak was invisible for a whole conversion pass because every check here drew
@@ -94,8 +93,8 @@ def ansi_round_trip(label, cv):
     so an escape sequence that a terminal would read differently from my own reader
     fails here instead of on a user's screen.
     """
-    stream = ansi.paint(cv)
-    got = ansi.vm(stream, cv.w, cv.h, base=cv.base)
+    stream = emit.paint(cv)
+    got = emit.vm(stream, cv.w, cv.h, base=cv.base)
     bad = []
     for y in range(cv.h):
         for x in range(cv.w):
@@ -106,8 +105,8 @@ def ansi_round_trip(label, cv):
                 if len(bad) > 4:
                     return bad
     # and the diff path, which is what a repaint after a resize-independent change uses
-    partial = ansi.paint(cv, None)
-    if ansi.vm(partial, cv.w, cv.h, base=cv.base) != got:
+    partial = emit.paint(cv, None)
+    if emit.vm(partial, cv.w, cv.h, base=cv.base) != got:
         bad.append(f"{label}: full and incremental encodes disagree")
     return bad
 
@@ -115,8 +114,8 @@ def ansi_round_trip(label, cv):
 def incremental_matches_full(label, cv):
     """A diff repaint from a blank grid must equal the full repaint."""
     blank = Canvas(cv.w, cv.h, base=cv.base)
-    stream = ansi.paint(cv, blank)
-    got = ansi.vm(stream, cv.w, cv.h, base=cv.base)
+    stream = emit.paint(cv, blank)
+    got = emit.vm(stream, cv.w, cv.h, base=cv.base)
     bad = []
     for y in range(cv.h):
         for x in range(cv.w):

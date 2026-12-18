@@ -3,25 +3,22 @@ it.
 
 `board.py` carried its footer help as four literal lists of finished strings: `"[r] requests"`,
 `"[r] req"`, and so on. Those strings were the only statement anywhere of what a key does, so
-nothing
-dispatched on them, a key could be advertised with no handler behind it, and a handler could exist
-with nothing saying so. The launch engine had already solved this -- its own docstring reads "The
-table is the interface's only statement of what a key does" -- and the board had simply not read it
+nothing dispatched on them, a key could be advertised with no handler behind it, and a handler could
+exist with nothing saying so. The launch engine had already solved this -- its own docstring reads
+"The table is the interface's only statement of what a key does" -- and the board had simply not
+read it
 (M18).
 
 The four tiers survive, because they are the honest degradation the design was approved with: at 160
 columns every action is named in full, and as space runs out actions drop out of the legend entirely
 rather than being truncated mid-word. What changes is that the tier is now *computed* from what each
 binding declared, so adding a binding adds a legend entry in every tier it asked to appear in, and
-no
-second list can be forgotten.
+no second list can be forgotten.
 
 Presence and absence per tier is declared, not derived from a fallback: `events` is deliberately
-gone
-at tier one while `alarms` stays, and the help key appears only once the legend has got short enough
-to afford it. Neither of those is expressible as "shorten the label", which is why a tier index
-rather
-than a ladder length is the axis here.
+gone at tier one while `alarms` stays, and the help key appears only once the legend has got short
+enough to afford it. Neither of those is expressible as "shorten the label", which is why a tier
+index rather than a ladder length is the axis here.
 """
 
 from __future__ import annotations
@@ -66,9 +63,8 @@ def bind(action: str, key: str, *tiers: str | None, when: Callable[[Any], bool] 
 #: The dashboard's bindings, in the order the approved legend printed them.
 #:
 #: `quit` and the help key survive to the narrowest tier because they are the only two the operator
-# cannot recover from by resizing: without `q` there is no way to leave, and without `?` there is
-# no
-#: way to discover the keys that were dropped to make room for `?`.
+#: cannot recover from by resizing: without `q` there is no way to leave, and without `?` there is
+#: no way to discover the keys that were dropped to make room for `?`.
 DASHBOARD: tuple[Binding, ...] = (
     bind("requests", "r", "requests", "req"),
     bind("stack", "s", "stack", "stack"),
@@ -85,8 +81,20 @@ DASHBOARD: tuple[Binding, ...] = (
     # the actions that were dropped to make room for it, so burying it third would hide the escape
     # hatch behind the things still visible without it.
     bind("help", "?", None, None, "keys", "keys", priority=-1),
+    bind("settings", ",", "settings", "set", "set", "set"),
     bind("quit", "q", "quit", "quit", "quit", "quit"),
 )
+
+#: The panel's numbered choices, bound but never labelled. A digit row belongs to whichever panel is
+#: open, so advertising one in the footer would promise a key that does nothing on the bare board --
+#: the exact inconsistency this module exists to prevent, one layer in.
+VIEW_TOGGLES: tuple[Binding, ...] = tuple(
+    bind(f"setting_{digit}", str(digit), None, None, None, None) for digit in range(1, 10))
+
+#: Tables to consult for a keypress, in order. The dashboard's own map first, so a key that means
+#: something on the bare board cannot be shadowed by a panel; the panel's toggles only answer while
+#: a view is open, which the caller decides by which table it hands in.
+TABLES = (DASHBOARD, VIEW_TOGGLES)
 
 
 def active(bindings: Sequence[Binding], state: Any = None) -> tuple[Binding, ...]:
@@ -111,9 +119,18 @@ def legend_rows(bindings: Sequence[Binding] = DASHBOARD, state: Any = None) -> l
 
 
 def lookup(bindings: Sequence[Binding], key: str, state: Any = None) -> str | None:
-    """The action a keypress means, or None. The dispatcher's only source of truth."""
+    """The action a keypress means, or None. The dispatcher's only source of truth.
+
+    Every binding here is a single lower-case letter, and a shift-held press answers the same
+    action: the previous quit set accepted both ``q`` and ``Q`` explicitly, and folding the case at
+    the one place keys are resolved keeps that for every action rather than adding a shadow binding
+    per letter
+    -- a shadow binding would also break the rule that every row in the table earns a legend entry
+    at some width.
+    """
+    fold = key.lower() if len(key) == 1 else key
     for binding in active(bindings, state):
-        if binding.key == key:
+        if binding.key == key or binding.key == fold:
             return binding.action
     return None
 

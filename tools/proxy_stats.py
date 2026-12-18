@@ -6,11 +6,14 @@ kimi-agent python3 ... --report /tmp/x.json`` and then ``cp`` out), because the 
 published to the host and ``tools/compose_hygiene.py`` keeps it that way. This file is staged into
 ``/opt/kimi-runtime/tools`` alongside ``check_services.py``.
 
-Anything already inside that network -- including this stack's own agent container -- can run it
-without the ``exec``/``cp`` pair, since both endpoints answer there. ``--watch`` is the mode that
-does that: one process that keeps the report current is the writer the board's one-second poll
-needs, and it is what the launcher will own once the dashboard rides on ``start.sh``. Without a
-writer the board still works, it just reports the last moment somebody probed.
+Anything already inside that network -- including this stack's own agent container -- can read both
+endpoints directly, and the dashboard now does exactly that: `board.sources.NetworkProxySource`
+calls this module's `collect()` in-process rather than watching a file, so there is no writer for
+the board to wait on and no `exec`/`cp` round trip per second. What the command is for, then, is a
+person: one shell invocation that says what a running proxy reports, without opening a terminal on
+the board.
+``--watch`` keeps that report current for as long as the process runs, which is the mode worth
+having beside a live session.
 
 Two endpoints, one report: ``/healthz`` for what is in force and ``/inflight`` for what is being
 served under it. They stay separate on the wire -- a healthcheck has no use for a per-request table

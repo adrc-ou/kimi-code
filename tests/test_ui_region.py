@@ -34,7 +34,7 @@ PROBE = (160, 48)
 def _board():
     """The board module, reached through the goldens' seam so it keeps working after the move."""
     golden.spec()
-    import board
+    from board import cards as board
 
     return board
 

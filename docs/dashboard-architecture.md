@@ -7,11 +7,14 @@ where a decision below contradicts an instinct the manifesto does not state, the
 manifesto wins and this document is wrong.
 
 This document is the plan, and §8 records how much of it has landed: steps 0 through 6 are in the
-tree, step 7 is part-made. Sections 1 and 2 are the *baseline assessment of the mockup* at the
-moment the plan was written — they describe `dashboard/`, which still exists and is still the
-approved picture the goldens are captured from, not the engine in `tools/ui/` that was built to
-reproduce it. Where a sentence below is written in the future tense about a step §8 marks landed, §8
-is right and the sentence is stale.
+tree, and step 7 is now the launch integration itself: §12 records its six phases as landed, with what
+remains unverifiable from a sandbox named there. Sections 1 and 2
+are the *baseline assessment of the mockup* at the moment the plan was written — they describe the
+board as it then stood in `dashboard/`, which is the approved picture the goldens are still captured
+from, not the engine in `tools/ui/` that was built to reproduce it. The mockup has since moved to
+`tools/board/` and its files have been renamed (§12); where a sentence below names a path under
+`dashboard/`, read it as the same content at its current home. Where a sentence is written in the
+future tense about a step §8 marks landed, §8 is right and the sentence is stale.
 
 ---
 
@@ -90,7 +93,10 @@ no `COLORTERM`. This is the most important fact in the document.
 | `app.py` | 225 | Raw mode, `SIGWINCH` repaint, snapshot and conformance-run CLI |
 | `ansi.py` | 166 | SGR emission, full and diffed, sync-update wrapped |
 
-Entry points are `./dashboard/nerd` and `./dashboard/plain`.
+Entry points were `./dashboard/nerd` and `./dashboard/plain`; both are gone. The board is now
+`python3 -m board` from `tools/`, and the two registers are selected by the operator's saved
+preference rather than by which script was run. `start.sh` now launches it as the launch's terminal
+output (§12 phase 6), and running it by hand remains the development path.
 
 ### The complementarity
 
@@ -222,14 +228,17 @@ not here:
 - `audit/budget.py` was not created. The §7 cost floor is asserted in
   `tests/test_ui_budget.py::FrameBudget`, which is the command CI actually runs, so the floor is
   enforced — just from the suite rather than from a script beside the goldens.
-- `showcase/` and `step/` were not created. `dashboard/board.py` still owns the fixtures and the
-  approved shape list precisely because `tools/ui/audit/golden.py` captures the 28 grids from it,
-  which is the safety device §8 depends on; deleting the mockup would delete the reference. The
+- `showcase/` and `step/` were not created. The board's fixture module — `board/cards.py` since the
+  move, `dashboard/board.py` before it — still owns the fixtures and the approved shape list
+  precisely because `tools/ui/audit/golden.py` captures the 28 grids from it, which is the safety
+  device §8 depends on; deleting the mockup would delete the reference. The
   launch flow is still `tools/tui/`, and `tools/ui/shell/handoff.py` is the boundary between the
   two rather than one loop owning both.
-- Step 1's "one emitter" clause did not land. `ui/grid.canvas` owns the grid; run coalescing is
-  still in `tools/tui/cells.py` and the board's terminal encoding in `dashboard/ansi.py`, so
-  `shell/emit.py` remains a target rather than a file.
+- Step 1's "one emitter" clause **has since landed**, five steps later than planned.
+  `tools/ui/shell/emit.py` owns the grid→bytes path: the board's `(char, fg, bg)` cells with the
+  launch flow's `BRIDGE` run-coalescing and `?2026` framing, and `vm()` for the round trip the
+  conformance suite asserts on. `dashboard/ansi.py` is deleted, and `tools/tui/cells.py` keeps only
+  its own cell type until §12's last phase removes the package.
 
 ### 3.1 The component contract
 
@@ -777,11 +786,15 @@ earlier numbers, and the reason §7 quotes A/B deltas instead of profiles.
 
 **Status.** Steps 0 through 3 have landed. So have 4a (props by value), 4b (the widget contract and
 retained surfaces), 4c (column declarations), 4d (the `Widget` protocol), 5 (registry, model, module
-contract, ComfyUI out of core) and 6 (keymap as data, the message loop, overlays, drain mode).
+contract, ComfyUI out of core) and 6 (keymap as data, the message loop, overlay *state*, drain mode).
+"Overlay state" is the honest wording: step 6 shipped the stack, the mode rules and the tests, and no
+renderer, so five advertised keys pushed a panel that painted nothing. The renderer landed as §12's
+phase 4, with the panels themselves specified rather than sketched.
 Step 7 is part-made: the proxy's `/inflight` endpoint exists, the probe carries its table, the
-parsers reach a painted frame, `open shell` is bound, Settings persists, and **both plots are live** --
-the board samples its own history and the proxy credits output tokens, so the curves move (see "The
-live plots" below). What is left of step 7 is the launch flow itself -- see "Where step 7 stands".
+parsers reach a painted frame, `open shell` is bound, Settings persists and is wired to the frame, and
+**both plots are live** -- the board samples its own history and the proxy credits output tokens, so
+the curves move (see "The live plots" below). The launcher is in the tree too — §12's phases 5 and 6 —
+so what is left of step 7 is verification on a host with Docker, named in "Where step 7 stands".
 Where a step's measured result differs from the target set here, the difference is recorded in §7
 rather than the target being quietly rewritten.
 
@@ -811,15 +824,19 @@ Two things that path proved, and one it did not:
   `compose exec -T kimi-agent … --report /tmp/x.json` and be copied out; no test in this
   repository has ever run that command, because nothing in here has Docker.
 
-The session facts arrive the same way, through `ui.source.session.SessionSource`, with one
-difference worth stating: the token is displayed in plain text and never written to disk. The banner
-is fetched through a callback the launcher supplies -- `docker compose logs kimi-agent`, in memory --
-because the rule `tools/open_kimi_browser.py` records for an authenticated URL is that it must not be
-copied into a new file or diagnostic, and a long-lived board that persisted what it parsed would
-breach that further than the one-shot browser opener ever does. The banner is read once and held:
-Kimi mints the token at agent start and the harness tears the container down when the board exits, so
-a re-read could only ever find a different session or nothing, and showing a stale token as current is
-the failure worth designing against.
+The session facts used to arrive the same way, through `ui.source.session.SessionSource` reading
+`docker compose logs kimi-agent` in a host-side process, and they still do for any reader on the host.
+The token part changed when the board moved into the container (phase 5), because the only way to give
+a container the token was to write it into a file that container can read -- which is exactly what
+`tools/open_kimi_browser.py`'s rule forbids: *capture the logs in memory, do not copy them into a new
+file*. So the collector ships the URL with its fragment cut off, and the credential stops at the
+boundary. What the footer needs is where the session is, and `http://127.0.0.1:5494/` says that; the
+full authenticated URL is still one host command away, and the launcher already opened the browser.
+`tests/test_harness_snapshot.py::SessionFactsComeFromTheBanner` asserts the absence on the serialised
+payload rather than on one field, and that a fragment which is *not* named `token` is stripped too.
+The banner is still read once and held: Kimi mints the token at agent start, so a re-read could only
+find a different session or nothing, and showing a stale token as current is the failure worth
+designing against.
 
 Three sources fold now -- proxy, compose, session -- through a table (`ui.app.live.FOLD`), and a
 source with no registered folder is reported as a missing field rather than passed over. Services
@@ -940,8 +957,9 @@ Cut the 1,260-line file along the seam already visible in its own symbol list:
 `figlet_number`, `smblock_width`, `status_mark`, `calm_frame`), and
 `tools/ui/audit/` (`legibility_audit`, `calm_audit`, `even_widths`, `cells`, `cells_fit`).
 
-`grid/canvas.py` also absorbs `cells.py`'s `BRIDGE` coalescing so there is one emitter (it did not —
-`cells.py` still owns coalescing and `dashboard/ansi.py` the board's terminal encoding; see §3 "As
+`grid/canvas.py` was to absorb `cells.py`'s `BRIDGE` coalescing so there is one emitter. It did not
+happen here — the coalescing moved into `ui/shell/emit.py` in the launch-integration work instead,
+which is where a diff that has to survive a resize and a handoff actually needs it (see §3 "As
 built"). Of the names in the list above, `legibility_audit` landed in `ui/audit/picture.py`,
 `calm_audit` and `calm_frame` in `ui/widget/calm.py`, and `even_widths` and `cells_fit` in
 `ui/flow/columns.py` rather than in `ui/audit/`.
@@ -1040,10 +1058,11 @@ Verification that must accompany any further change here, in the order that catc
 
 ```sh
 python3 -m venv .venv && .venv/bin/pip install -r proxy/requirements.in PyYAML
-.venv/bin/python -m unittest discover -s tests     # 2422 tests, ~3.4 min, OK with 40 skipped
+.venv/bin/python -m unittest discover -s tests     # 2574 tests, ~5.4 min, OK with 40 skipped
 (cd tools && ../.venv/bin/python -m ui.audit.golden verify)                  # 28 frames, byte-exact
-(cd dashboard && python3 app.py --check)                                     # 19 checks, ~65 s
-(./dashboard/nerd ; ./dashboard/plain)                                        # both registers still paint
+(cd tools && python3 -m board --check)                                       # 19 checks, ~65 s
+(cd tools && python3 -m board --snapshot 160x48 --tier nerd)                  # a frame, no terminal
+(cd tools && python3 -m board)                                                 # the live board
 ```
 
 Install from `requirements.in`, not the lock, when PyYAML rides along: the lock carries
@@ -1062,17 +1081,21 @@ scope, so its rate, reservation, retry and route assertions thin out quietly, wh
 `tests/test_local_proxy.py`, `tests/test_proxy_recovery.py`, `tests/test_ci_workflow.py` and
 `tests/test_isolated_python_modules.py` import `aiohttp`/`yaml` at module scope and fail the run
 outright. Measured on a dependency-free interpreter: `FAILED (failures=1, errors=4)`, 2104 tests
-counted instead of 2422. So a missing dependency reddens the suite -- but read *which* files
+counted instead of 2574. So a missing dependency reddens the suite -- but read *which* files
 vanished before believing a green run, and never name one of those modules directly to check,
 because a module-level `SkipTest` raised that way surfaces as a traceback rather than as a skip.
 
 Next slice, smallest first, each ending with the goldens byte-identical or a stated reason they
 moved: the `d_lanes` conversation roll-up plus the throughput card's busy-window and latency rows
-(these need accumulators the board does not have yet), then the service-check ages on `d_stack`, then
-the events ticker reading `model.events`. After those, step 7d and 7e -- the launcher and the launch
-flow -- which need a host with Docker. `tools/proxy_stats.py --watch 1` is the writer the launcher
-will own; until it does, that command is the difference between a board that polls and a board that
-updates.
+(these need accumulators the board does not have yet), then the events ticker reading `model.events`.
+The service-check ages on `d_stack` and the launcher cutover are done, so what remains of the launch
+side is verification rather than construction: §12's four Docker-only unknowns, and `tools/tui/`'s
+deletion.
+
+`tools/proxy_stats.py --watch 1` is still there and still writes a report file, but it is no longer how
+the live board is fed: the board now calls the same `collect()` in-process, over the container network,
+one second at a time (§12 phase 5). The command's remaining job is a person's -- reading what a running
+proxy reports without opening a terminal on the board.
 
 ### The remaining mock figures, by name
 
@@ -1088,13 +1111,15 @@ only need a value threaded into the painter, and one needs a figure no endpoint 
 | `d_throughput` rate lines | `28.4 tok/s`, `peak 61.4`, `avg 22.1` | **sourced and wired.** The proxy credits output tokens per attempt (`InFlightRegistry.output_tokens`), `note_sample` differences the cumulative counter into a rate, and the card's numeral, peak and mean are three readings of the plotted series. `None` -- drawn as nothing at all -- when the counter is absent, which is every stack that has not yet restarted |
 | `d_throughput` busy window | `busy 18m 04s of 2h 14m`, `82% of the window idle` | session uptime is `SessionFacts`, and the proxy's `stats` has no busy-time counter |
 | `d_throughput` latency line | `first token p50 0.4s   p95 6.4s   p99 12.2s` | no source. `/inflight` reports per-request `header_ms` for requests still live, and nothing keeps a history of finished ones, so there is no distribution to take a percentile of. Either the proxy tallies them or the card drops the row |
+| `d_alarms` summary row | `newest 8s ago   oldest 51s   none acknowledged   [m] mute for 30m` | **sourced and wired.** Newest and oldest are now the minimum and maximum of the ages the rows above were drawn with, which reproduces the approved frame character for character because those literals *were* that fixture's own min and max; the acknowledged count arrives as `BoardProps.alarm_acked`, 0 on both paths because no key acknowledges anything yet; and the `[m] mute` hint is gone rather than kept, because nothing binds `m` and the card advertising a dead key is the M18 defect the footer had already been fixed for. Age *text* also moved off `f"{age}s"` onto `units.age`, which is what the raw float on a live board needed |
 | `d_stack` service-check ages | `full tool pass 41m ago   quick 2h 13m ago` | the `service-check.log` the launcher already writes; needs a source, which exists as `service_check` in plan |
 | `d_header`, ticker | `up 2h 14m`, the three event lines | the header's uptime is launcher state, and the events are `model.events`, which the fold appends but the ticker does not yet read |
 
 Fixed since this list was first written, and left here so the shape of the fix is reusable: both
 plots (`rate_series`, `token_series`) were fixture arrays that `props_from_model` never overrode, so
 every live frame repainted the mockup's synthetic curve; the LANES reserved meters and their share
-column divided two rows by a lane ceiling and one by the pool; the plot's own limit line was the
+column divided two rows by a lane ceiling and one by the pool; the ALARMS card printed `f"{age}s"`, which
+was invisible against the fixture's integer ages and dumped `4.839706295999349s` on a live board; the plot's own limit line was the
 literal `332`; the CAPACITY meters, counter tally, rate window, subagent ceiling and alone-price were
 mocks; and the throughput card's tallies were written out. All of them now read `PoolFacts`,
 `model.totals` or `model.stats`. `d_capacity` was the first of these fixed: it held the budget as a
@@ -1136,10 +1161,11 @@ than trusting an `OK`.
 
 ```sh
 python3 -m venv .venv && .venv/bin/pip install -r proxy/requirements.in PyYAML
-.venv/bin/python -m unittest discover -s tests              # OK, 2422 tests, 40 skipped
+.venv/bin/python -m unittest discover -s tests              # OK, 2574 tests, 40 skipped
 (cd tools && ../.venv/bin/python -m ui.audit.golden verify) # PASS: 28 approved frames
-(cd dashboard && python3 app.py --check)                    # PASS: 19 checks, 0 problems
-./dashboard/nerd ; ./dashboard/plain                        # the mockup, two registers
+(cd tools && python3 -m board --check)         # PASS: 19 checks, 0 problems
+(cd tools && python3 -m board --snapshot 160x48 --tier nerd)   # one frame, either register
+(cd tools && python3 -m board --snapshot 160x48 --tier plain)
 ```
 
 **The live proxy read is no longer an unverified claim.** Both endpoints answer from inside the
@@ -1151,7 +1177,7 @@ port:
 python3 tools/proxy_stats.py --report /tmp/proxy-report.json          # one poll
 python3 tools/proxy_stats.py --report /tmp/proxy-report.json --watch 1  # keep it current
 (cd tools && python3 -m ui.replay /tmp/proxy-report.json --show-missing)
-(cd dashboard && python3 app.py --tier plain --live /tmp/proxy-report.json)
+(cd tools && python3 -m board --tier plain --live /tmp/proxy-report.json)
 ```
 
 Executed against a running stack, that returned `missing: engines` on a remote-only plan and the real
@@ -1230,7 +1256,7 @@ glyph-width layer, over codepoint samples at both `ambiguous=1` and `ambiguous=2
 
 **One is still missing: `resize stability` as specified** — paint one model twice at one size and
 assert the card rectangles are identical, which is M8 written as a test. What exists instead is the
-`resize ladder` check in `dashboard/spec.py`, which sweeps sizes for integrity (nothing crosses a
+`resize ladder` check in `tools/board/spec.py`, which sweeps sizes for integrity (nothing crosses a
 border, no label loses its step) but never asks whether two paints at the *same* size agree.
 
 Two properties the live-path work added, at the level of the suite rather than the 19 picture checks,
@@ -1279,7 +1305,199 @@ Recorded rather than answered, because each needs the operator rather than an ar
 
 ---
 
-## 11. What this document is not
+## 12. The launch integration
+
+The operator's ruling, in their words: the board is to become "the harness's default terminal output
+while running", with no flags and no static mock data in the user's path, and `q` replaces Ctrl-C as
+the way to stop the harness. Two decisions they made explicitly, because both were theirs to make and
+not mine to infer:
+
+- **The board runs inside the agent container**, as the launcher's foreground child, reached with
+  `docker compose exec -t kimi-agent python3 -m board`. The proxy is not published to the host and the
+  agent container is already in its network, so the board reads both endpoints where they are
+  reachable instead of widening a port for the sake of a GUI.
+- **Host facts arrive on a slow collector, and `q` confirms.**
+
+### Why that shape, and what it costs
+
+`kimi-agent` has exactly one host bind — the workspace — and `tools/compose_hygiene.py` keeps it that
+way. So there is no file the board writes that the host can read, and no socket on the host the proxy
+answers. Everything across that boundary goes through `compose exec`/`cp`, in one direction per call.
+Running the board inside converts the expensive half of that (the proxy's one-second poll) into no
+call at all, and leaves only the cheap half (container and session facts, which change on the scale of
+seconds) to be pushed in by the launcher.
+
+The cost is the actions that mutate host state — `[x]` drain, `[k]` keep-awake, `[c]` a module restart.
+Those processes are the launcher's children, invisible to the container, so they travel out as
+requests the collector drains, and the panel shows the request as waiting until the next snapshot
+confirms or fails it. The alternative — a board on the host — buys those three keys back at the price
+of publishing `/healthz` and `/inflight` to every process on the machine, and both endpoints are
+deliberately unauthenticated inside the network. A second of latency on a restart is the cheaper thing
+to ship.
+
+What that latency buys today is honesty rather than speed: the collector has no handle on the
+launcher's children, so `keepawake` and `module_restart` come back `ok: false` with the reason, which
+the panel prints and an alarm records. `execute()` refuses instead of returning a plausible success,
+and that refusal is the point of the round trip — the day the launcher hands the handles over, the
+board needs no change, and until then no key on it claims a thing the host did not do. `[l]` is
+already real, because reading a container's log needs no handle, only Docker.
+
+### What landed, in six phases
+
+1. **One terminal layer.** `ui/shell/emit.py` is the single grid→bytes path (the board's cell model,
+   the launch flow's `BRIDGE` coalescing, `?2026` framing, and `vm()` for the round trip).
+   `ui/shell/screen.py` owns the alternate buffer, the claim file, held mode and the notes spool, and
+   splits *borrow/release* (buffer only) from *enter/leave* (buffer plus cbreak) — the launcher's CLI
+   has to use the first pair, because a short-lived process that took cbreak and exited would leave
+   the operator's own shell without echo or line discipline. `dashboard/ansi.py` is deleted, and the
+   board's local `Screen` class with it.
+2. **The app became a package that ships.** `dashboard/` is `tools/board/`, entered with
+   `python3 -m board`; `board.py`→`cards.py`, `app.py`→`runtime.py`, `spec.py` keeps its name. This was
+   not tidiness: `tools/modules.py:assemble()` stages `root/tools/*` into the volume that mounts at
+   `/opt/kimi-runtime`, so a board at the repository root **never reached the container at all**. The
+   package deliberately re-exports nothing — a previous revision did, and every test that sabotages a
+   fixture global by patching `board.CAP_FRAC` was silently patching an attribute nothing read, which
+   is §3.5's frozen-name defect recreated at package scale and it made the falsifiability suite
+   unfalsifiable.
+3. **Quit means quit, and only `q` means it.** `QUIT_KEYS = {"q","Q","\x1b","\x03","\x04"}` was
+   consulted *before* the keymap, so bare Escape (with no overlay open) and Ctrl-D ended the program —
+   invisible while that closed a window, and a way to lose a session once it stops the harness. `q`
+   now asks once (`press q again to stop the harness`), is cancelled by any other key, expires after
+   five seconds, and inside a panel it leaves the panel rather than escalating. `Shift-Q` still works,
+   folded at the one place keys resolve rather than by a shadow binding. The exit contract the launcher
+   reads is **0 = the operator asked to stop**, **75 (`EX_TEMPFAIL`) = this program cannot paint**;
+   anything else is a crash, and a crash keeps the stack up, because a defect in the interface must
+   never cost the operator their session.
+4. **Panels, preferences, and a header with no invented words.** `ui/widget/overlay.py` draws a view
+   inside the card region and never over the footer, content-sized and bottom-anchored, giving up rows
+   in a stated order and counting what it dropped. `board/views.py` holds the drill-downs, the help,
+   and Settings; every key the legend prints opens one of them, and the two that cannot act yet say so
+   on screen instead of swallowing the press. `ui/app/settings.py` had implemented the operator's
+   terminal preferences — `plain` as the default, atomic writes, unknown keys refused — with **zero
+   callers**; it is now wired, glyph tier applies on the next frame rather than the next launch, and
+   `HARNESS_SETTINGS_ROOT` exists so a test never writes a real preference. The header's `up 2h 14m`,
+   `Darwin/x86_64`, `truecolor` and `6/6` are all reported facts now, each dropped when nobody
+   reported it.
+
+5. **Both directions across the boundary.** `board/sources.py` holds the two things the board polls:
+   `NetworkProxySource`, which calls the *same* `collect()` the standalone probe runs — injected rather
+   than imported, because `tools/` is not a package and a flat `import proxy_stats` would bind a second
+   copy of it beside the launcher's, which is the exact hazard
+   `tests/test_capacity.py::test_no_tools_module_binds_a_sibling_by_its_flat_name` exists to catch — and
+   `HostSnapshotSource`, which reads one file. `tools/harness_snapshot.py` is the host half: every ten
+   seconds it gathers `compose ps`, the launcher's own service-check verdict ages, and Kimi's ready
+   banner, and delivers the lot with a single `compose exec -T … cat > tmp && mv -f`, atomic inside the
+   container's tmpfs and needing no bind and no port. Outbound, `board/outbound.py` appends one JSON
+   line per action to the sibling file the same collector drains at one second. Absence is a value
+   throughout: a `compose ps` that fails omits the services block rather than delivering an empty one,
+   because the fold already distinguishes "no containers" from "nobody answered", and a collector that
+   invented the empty answer would destroy that difference at its source. `logs` is the one allowed
+   action the collector can genuinely perform, and it names a service only from the set this cycle's
+   `compose ps` reported — a derived set, so a module's container is readable without editing the
+   collector, and a name invented in the agent is refused.
+6. **The launch hands the terminal over.** `start.sh` redirects `compose up` to
+   `${HARNESS_RUNTIME_DIR}/compose.log` (600: `compose logs` carries Kimi's ready banner and that line
+   holds the session token), starts the collector as a tracked background pid, and replaces the
+   `while kill -0 "$COMPOSE_PID"` wait with `compose exec -t kimi-agent env PYTHONPATH=… python3 -m
+   board --live`. `0` from that exec is the operator's `q`, and the launcher falls through to the
+   existing teardown; anything else leaves the stack up and prints the log paths, because a defect in
+   the interface must not cost the session. The per-second module watchdog the wait-loop used to do
+   inline became `module_watchdog`, a background process that ends the launch with `kill -TERM $$`
+   rather than `exit` — a background subshell that exits only ends itself. Both new pids join the two
+   kill-and-wait lists in `cleanup`, so every way out of the launcher reaps them. `--non-interactive`
+   and any non-TTY stdout keep the text path untouched: a board cannot paint into a pipe, and
+   `screen.py` already refuses to write escapes when stdout is not a terminal.
+
+Four golden re-captures came out of this work, each stated rather than quiet: the LANES denominator
+(§8), `[,] set` joining the footer, the drain banner's wording, and the alarms card's summary row. The
+third and fourth are in the next two sections and neither is cosmetic. The second exposed an unrelated
+latent defect — adding a binding can
+make a tier's widest item exceed its own equal column, and `cells()` clips rather than refusing, which
+is how the footer began printing `[q] qu…` at 80 columns. The legend now drops whole items before it
+shortens one, and never abbreviates `[q]` or `[?]`, which are the two the operator cannot recover
+without. `tests/test_ui_keymap.py::test_no_key_is_ever_cut_in_half` asserts that across 80–320 columns,
+and it immediately caught the same defect already sitting in the alarms card's hint row, now fixed too.
+
+### The two defects the live path turned up
+
+Neither was visible on one source or on a mock frame, and both were live-only.
+
+**The drain banner promised something nothing could do.** `x` painted "Stopping harness when all
+requests are finished". The proxy has no drain concept — no endpoint, no flag, no queue that stops
+admitting — so the sentence asserted an effect the board had no way to cause, and an operator who
+believed it would wait for a stop that was never coming. The wording is now "Asked the harness to stop
+when requests finish", at every rung, and the request is real: `x` appends `drain` to the channel and
+`x` again appends `cancel_drain`. That makes the sentence true of the only thing the board controls.
+`tests/test_ui_overlay.py::TheBannerSaysWhatItMeans` asserts the shape of the claim rather than
+pinning the literal — every rung must name a request and name the key that undoes it, and no rung may
+say the stack *is* stopping — so the next honest rewording is a review rather than a failure. It moved
+the eight drain-bearing approved frames and nothing else.
+
+**A second source made an idle board repaint forever.** `merge_alarms` clears every alarm the new list
+omits — that is how an alarm gets resolved — and `LiveBoard.apply` built that list from *the reading it
+was folding*: complete about the proxy, silent about the host. So each poll cleared the other source's
+"nobody answered" and re-raised it a second later, each re-raise resetting `first_seen`, which is the
+figure the ALARMS card prints. An unchanged board therefore wrote a new frame every second, and the
+age in the row ran backwards (`3.8s`, `1.7s`, `0.0s`) because it was always the age of a fresh alarm.
+`test_an_unchanged_file_costs_no_frames` caught it the moment the launcher's board gained its second
+source; the fix is `LiveBoard.source_alarms`, which derives the board's own sight-alarms from the last
+reading of *every* source. The same change stopped a failed poll from clearing the rule alarms: the
+failing path used to merge against blindness alone, so a proxy that would not answer also silently
+resolved "in-flight pool 91% reserved".
+
+### Still unverified, and only a host with Docker can close it
+
+The launcher change is written and `bash -n`-clean, but four things about it can only be observed on a
+machine that runs the stack:
+
+- whether `SIGWINCH` survives `compose exec -t` across a drag-resize. If it does not, the fallback is a
+  resize poll on the loop's existing deadline mechanism — a second timer is not.
+- whether `compose exec` reports the remote status faithfully when the remote process dies to a signal,
+  since the launcher now branches on exactly one number;
+- whether a one-second drain of the request file is responsive enough to feel direct, and whether the
+  ten-second snapshot cadence makes a restarted container appear soon enough;
+- whether the 80-line window the collector reads from `compose logs` is enough to catch Kimi's banner
+  after a busy startup.
+
+One consequence of silencing the log stream is worth stating because it changes what the operator
+sees: `docker compose up` writes the containers' log stream to stdout and its own orchestration to
+stderr, so `>/dev/null 2>>compose.log` keeps the pull, the build and the refused-to-start reason while
+dropping Kimi's ready banner -- the line whose URL carries the session token. That is the same rule as
+above, applied to a file this time, and it is why the board's footer shows a URL with no fragment. The
+banner is one host command away, and the browser was already opened.
+
+Both halves of the channel live in `/tmp/agent-state/`, which is also the agent's own scratch
+directory, and that sharing is deliberate: the seeder creates it, it is tmpfs, and nothing has to be
+mounted to make it exist. The agent is told not to overwrite them -- three lines in
+`runtime/AGENTS.md`, the contract every lane reads. Those lines had to be paid for: the same document
+carries a ceiling of 2,500 tokens with a narrow band beneath it
+(`tests/test_prompt_guidance.py::SizeFenceTests`), and it reached this work with 12 tokens left, so
+adding a note meant tightening existing prose first, which the operator approved and which cost no
+meaning -- 52 tokens came back out of phrasing like "which turns a limit it is enforcing into one it is
+not". The reason that trade is worth stating rather than skipping is the size of the multiplier: every
+token in that file is spent by every lane on every request, so the sentence explaining why a note is
+needed is more expensive than the note. Maintenance prose about the two staged documents therefore
+lives in the harness's own `AGENTS.md`, where a reader who is not an agent finds it for free.
+
+The sharing is also self-healing, which is why the note is two clauses and not a warning label: a
+snapshot the agent overwrites is rewritten on the collector's next ten-second cycle, and a request file
+it deletes is recreated by the board's next `open(..., "a")`. The worst an accidental `rm` can do is one
+blank panel and one lost keystroke.
+
+`tools/harness_snapshot.py` has never touched a real daemon. Every one of its calls is scripted in
+`tests/test_harness_snapshot.py`, including the shape of the `sh -c` payload, so it is tested against
+what it will say rather than against Docker.
+
+### Where §8's step 7 stands against this
+
+Step 7's data path is unchanged and still the thing that made all of this testable. What §7 and §8
+called "7d and 7e — the launcher and the launch flow, which need a host with Docker" is now done in the
+tree: phases 5 and 6 above are the sources, the collector, the request channel and `start.sh`. What is
+left of step 7 is one item with a Docker-shaped hole in the verification, not in the code — the
+`tools/tui/` deletion, which cannot be proven from a sandbox because proving it means launching the
+real flow and watching a real terminal come back.
+
+## 13. What this document is not
 
 It is not a schedule, and it does not contain an estimate of how long any step takes.
 The steps are ordered by dependency and by risk, and each ends with the board painting

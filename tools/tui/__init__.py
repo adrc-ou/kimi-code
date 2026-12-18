@@ -22,6 +22,18 @@ package, so a ``tui.list`` would quietly replace the builtin for anything here t
 
 from __future__ import annotations
 
+import pathlib
+import sys
+
+# The launch flow now shares the engine's screen ownership -- one claim file, one held-mode
+# sentinel, one emitter -- so importing this package has to make ``ui`` importable. Both spellings
+# of this package reach it: ``tui.*`` with ``tools/`` already on the path, and ``tools.tui.*`` from
+# the repository root, which is how the test suite imports it. Without this the second spelling
+# resolves the engine as ``tools.ui`` and then fails on the engine's own absolute ``ui.`` imports.
+_TOOLS = str(pathlib.Path(__file__).resolve().parents[1])
+if _TOOLS not in sys.path:
+    sys.path.insert(0, _TOOLS)
+
 from .app import (
     ABORT,
     ACCEPT,

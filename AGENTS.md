@@ -286,6 +286,15 @@ the workspace's `AGENTS.md`: that file belongs to whatever project the agent is
 working on, so never reintroduce a managed section, a marker pair, or any other
 generated block there.
 
+`runtime/AGENTS.md` is the most token-bound of the two: it is composed into the contract
+every lane reads on every request, and `tests/test_prompt_guidance.py::SizeFenceTests`
+bounds it with a ceiling of 2,500 and only a narrow band beneath, so it runs with almost
+no headroom. Neither file is addressed to whoever maintains them, so maintenance prose
+belongs here rather than there: a sentence added to the runtime contract is paid for on
+every request in every lane, including the sentence explaining why it was added. When a
+tracked default genuinely has to explain itself to a reader who is also an agent, use a
+`<!-- ... -->` comment, which is stripped before staging and so costs nothing.
+
 `kimi-agent` must receive no host binds other than the workspace. Approved project
 extensions are streamed into a root-owned named volume and mounted as read-only subpaths.
 Bind sources are visible in the agent's mount table,

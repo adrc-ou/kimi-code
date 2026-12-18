@@ -52,7 +52,7 @@ import test_model_proxy as T  # noqa: E402
 from ui import units  # noqa: E402
 from ui.replay import model_from_report  # noqa: E402
 
-from dashboard import board  # noqa: E402
+from board import cards as board  # noqa: E402
 
 PROXY = T.PROXY
 PROXY_STATS = helpers.load_script("proxy_stats", Path("tools/proxy_stats.py"))

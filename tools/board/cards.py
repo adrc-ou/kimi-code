@@ -22,13 +22,13 @@ import sys
 import time
 from dataclasses import dataclass, field
 
-# The colour, character and drawing truth this board paints with lives in ``tools/ui``, and this
-# tree is entered by running ``app.py`` from its own directory, so ``tools/`` has to be on the path
-# before any ``ui`` layer is imported -- `ui.grid.canvas` reaching for `ui.chroma` is what would
-# otherwise fail. The alternative was repeating a PYTHONPATH line in each of the three wrappers and
-# every test module that imports the board, which is many places that can disagree about one fact
-# (M2).
-_TOOLS = str(pathlib.Path(__file__).resolve().parents[1] / "tools")
+# The colour, character and drawing truth this board paints with lives in ``ui``, a sibling package
+# under ``tools/``. Importing it by its real name requires ``tools/`` on the path, which is not
+# guaranteed for a process launched from the repository root or from a test, and ``ui.grid.canvas``
+# reaching for ``ui.chroma`` is what fails first when it is missing. The alternative was repeating a
+# PYTHONPATH line in the launcher and in every test module that imports the board, which is many
+# places that can disagree about one fact (M2).
+_TOOLS = str(pathlib.Path(__file__).resolve().parents[1])
 if _TOOLS not in sys.path:
     sys.path.insert(0, _TOOLS)
 
@@ -37,6 +37,7 @@ if _TOOLS not in sys.path:
 # ui.grid.canvas. Names are imported explicitly rather than by star, so a reader can tell which
 # layer a figure comes from (M2, M11).
 from ui import units  # noqa: E402
+from ui.app.overlay import MODES  # noqa: E402
 from ui.app.registry import CardDef, build  # noqa: E402
 from ui.chroma.math import budget_ink, mix, pressure  # noqa: E402
 from ui.chroma.theme import THEME  # noqa: E402
@@ -64,18 +65,22 @@ from ui.flow.scale import bucket  # noqa: E402
 from ui.glyph.width import run_width  # noqa: E402
 from ui.grid import region  # noqa: E402
 from ui.grid.canvas import Canvas  # noqa: E402
-from ui.model.dashboard import EvictionFacts, PoolFacts  # noqa: E402
+from ui.model.dashboard import EvictionFacts, PoolFacts, SessionFacts  # noqa: E402
 from ui.shell.keymap import legend_rows  # noqa: E402
 from ui.widget.calm import CALM, calm_frame  # noqa: E402
+from ui.widget import overlay  # noqa: E402
 from ui.widget.chart import area_chart  # noqa: E402
 from ui.widget.mark import stale, status_mark  # noqa: E402
 from ui.widget.meter import meter, meter_group, row_band  # noqa: E402
 from ui.widget.panel import card  # noqa: E402
 
-# Where modules declare themselves. Overridable so the loader is testable against a
-# fixture directory rather than this repository's real module set.
+# Where modules declare themselves: the repository root, which is two levels above this package and
+# one above the ``tools/`` the engine is reached from. Overridable so the loader is testable against
+# a fixture directory rather than this repository's real module set. A module that cannot find this
+# directory does not fail -- it paints no module card -- which is precisely why the golden frames
+# are the check that catches a wrong ``parents[N]`` here.
 MODULES_DIR = pathlib.Path(os.environ.get("HARNESS_MODULES_DIR",
-                             str(pathlib.Path(__file__).resolve().parents[1]
+                             str(pathlib.Path(__file__).resolve().parents[2]
                                     / "modules")))
 
 #: Colours the approved picture already gave particular cards, keyed by card id. Present so
@@ -177,8 +182,14 @@ LANES = [("primary", "0", "0", "262,144", "0.0%", 16),
 # ----------------------------------------------------------------------- props --
 
 #: The mockup's stand-in for the session URL Kimi prints in its ready banner. This is a field of
-#: BoardProps rather than a constant the footer reaches for, because a real token is 44 characters
-#: and this placeholder is 22, and the footer decides how many legend rows fit by measuring it.
+#: BoardProps rather than a constant the footer reaches for, because the footer decides how many
+#: legend rows fit by measuring it, so the string's length is layout and not decoration.
+#:
+#: It is kept *longer* than what a live board now shows on purpose. The URL a live board prints has
+#: no fragment -- the token stops at the host boundary, see `tools/harness_snapshot.py` -- so it is
+#: about half this placeholder's width, and the mock frame therefore exercises the tightest case the
+#: ladder will ever be asked to fit. Shortening the placeholder would have the goldens testing an
+#: easier layout than the one that ships.
 TOKEN_TEXT = "http://127.0.0.1:5494/#token=<redacted-in-mockup>"
 
 
@@ -240,19 +251,33 @@ class BoardProps:
     tok_avg: float | None = None
     #: `(lane, tokens held)` for the reserved meters, which the painter divides by `pool.budget`.
     #: Held-per-lane and budget are separate because the denominator is the shared allowance for
-    #: every row: three lanes hold one pool between them, so dividing each row by that pool
-    #: makes the three shares sum to the single percentage CAPACITY reports two cards away, while
-    #: dividing by a lane's own ceiling would let a subagent read 145% against a total nobody
-    #: can see.
+    #: every row: three lanes hold one pool between them, so dividing each row by that pool makes
+    #: the three shares sum to the single percentage CAPACITY reports two cards away, while dividing
+    #: by a lane's own ceiling would let a subagent read 145% against a total nobody can see.
     #: Carrying the denominator here too was a third copy of the budget. See §8 of
     #: docs/dashboard-architecture.md.
     lane_held: tuple = ()
     #: Whether any request right now is being served against an otherwise empty counter.
     running_alone: bool = False
+    #: What the header says about this launch: uptime, platform, whether the host is held awake. The
+    #: live path fills it from the session facts; the mock picture builds one too, so the header has
+    #: one shape on both paths and the golden frames keep the words they were approved with.
+    session: object = None
+    #: The colour tier the frame was resolved at, and how notifications are configured. Both are
+    #: terminal facts rather than stack facts, so the runtime sets them from the operator's
+    #: preferences rather than the model carrying them.
+    colour_tier: str = "truecolor"
+    notify: str = "unfocused"
     #: Which lane this session's main agent opened on, from the launcher's own designation. The
     #: LANES footer names it because "agent opens on long" is the sentence that explains why the
     #: row above is the wide one, and the mock picture's copy of it must not outlive the fact.
     agent_lane: str = "long"
+    #: How many of the alarms the operator has acknowledged. A count rather than a sentence because
+    #: the card words it three ways by width, and 0 because no key acknowledges anything yet --
+    #: which is the one case where the mock picture's "none acknowledged" is also the truth. The
+    #: moment a mute is bound, this is the figure it moves and the row follows without another edit
+    #: here.
+    alarm_acked: int = 0
 
 
 
@@ -261,9 +286,8 @@ def _module_carddefs():
 
     Core used to contain ComfyUI: its name, its version line, its restart action and its queue and
     backend facts were written into `d_module`, so a second module meant editing core -- the one
-    place
-    the interface broke the harness's own promise that a module needs no core edit. That content now
-    lives in `modules/comfyui/module.json` and this reads it (M4).
+    place the interface broke the harness's own promise that a module needs no core edit. That
+    content now lives in `modules/comfyui/module.json` and this reads it (M4).
 
     `APPROVED_CARD_ACCENTS` pins the colour this card already had, which is the registry being
     *told* an identity rather than dealing one. It reads that identity from the theme rather than
@@ -288,12 +312,10 @@ def _module_carddefs():
 def _selected_modules():
     """(module_dir, manifest_path) for each module that ships a manifest, in name order.
 
-    Registration order decides which accent a module is dealt when it does not carry one, so it
-    has to
-    be a defined order rather than whatever the filesystem yields. `HARNESS_MODULES_DIR` overrides
-    the
-    root so the loader can be tested against a fixture tree instead of this repository's real
-    modules.
+    Registration order decides which accent a module is dealt when it does not carry one, so it has
+    to be a defined order rather than whatever the filesystem yields. `HARNESS_MODULES_DIR`
+    overrides the root so the loader can be tested against a fixture tree instead of this
+    repository's real modules.
     """
     out = []
     if not MODULES_DIR.is_dir():
@@ -435,6 +457,7 @@ def props_from_model(model, at: float | None = None) -> BoardProps:
         running_alone=any(row.runs_alone for row in model.requests),
         requests=request_rows(model, at=at),
         alarms=alarm_rows(model, at=at),
+        alarm_acked=sum(1 for a in model.alarms if a.acknowledged),
         # Only the services some source actually named. A board polling just the proxy shows the
         # policy and any engine, not the six containers Compose would report -- so the list shrinks
         # to what is known rather than back-filling the mockup's roster.
@@ -474,6 +497,12 @@ def props_from_fixtures() -> BoardProps:
         # below works the same way now, and the two paths differ only in where the value came from.
         images=EvictionFacts(seen=12, pending=3, evicted=12, forced_rereads=2,
                              bytes_freed=4_100_000),
+        # The header's own facts, at the values the approved picture was drawn with. `2h 14m` is
+        # 8,040 seconds; the string is produced by the same formatter the live path uses, so the
+        # frame and the fact cannot drift apart.
+        session=SessionFacts(token="mock", instance_id="mock", workspace="/workspace",
+                             agent_lane="long", platform="Darwin/x86_64",
+                             uptime_seconds=8_040.0),
         # The approved picture, stated in the same fact types the live path fills.
         #
         # One correction is baked in here rather than preserved, because the operator has already
@@ -490,7 +519,12 @@ def props_from_fixtures() -> BoardProps:
         lane_held=(("primary", 0), ("long", 174_210), ("subagent", 52_200)),
         totals={"admitted": 1284, "retried": 12, "failed": 0,
                 "output_tokens": 3_180_000, "output_tokens_unmeasured": 4},
-        stats={"rate_waits": 12, "guard_rejections": 0, "policy_errors": 0},
+        # The service-check ages the approved picture shows, in the collector's own units: 41
+        # minutes and 2h 13m. Kept as seconds because that is what the host reports and what the
+        # card formats.
+        stats={"rate_waits": 12, "guard_rejections": 0, "policy_errors": 0,
+               "service_check_full_age_seconds": 2_460.0,
+               "service_check_quick_age_seconds": 7_980.0},
         tok_rate=28.4, tok_peak=61.4, tok_avg=22.1,
         running_alone=False,
     )
@@ -546,18 +580,15 @@ USABLE_BAND = 4
 
 
 def plan(W, H, draining=False, cards=None, bands=None, token=None):
-    # Geometry hints and band membership both arrive from the registry rather than being read out of
-    # the module namespace, which is what lets a card declared by a module be placed by the same
-    # code
-    # that places the seven core ones. The defaults keep every existing caller -- and the golden
-    # grids -- exactly where they were (M4).
+    """Every dimension is a fraction of the viewport with an absolute floor.
+
+    Geometry hints and band membership both arrive from the registry rather than being read out of
+    the module namespace, which is what lets a card declared by a module be placed by the same code
+    that places the core ones. The defaults keep every existing caller -- and the golden grids --
+    exactly where they were (M4).
+    """
     cards = cards if cards is not None else CARDS
     bands = bands if bands is not None else BANDS
-    # The geometry hints arrive from the registry rather than being read out of the module
-    # namespace, which is what lets a card declared by a module be placed by the same code that
-    # places the seven core ones. The default keeps every existing caller -- and the golden
-    # grids -- exactly where they were (M4).
-    """Every dimension is a fraction of the viewport with an absolute floor."""
     margin = clamp(round(W * 0.012), 1, 3)
     gutter = clamp(round(W * 0.014), 1, 4)
     inner = W - 2 * margin
@@ -1163,7 +1194,7 @@ def d_alarms(cv, x, y, w, h, g, p, *, alarms=None):
     try:
         if not items:
             return calm_mark(cv, ix, iy, iw, last, art, g, p)
-        return alarms_list(cv, ix, iy, iw, last, g, items)
+        return alarms_list(cv, ix, iy, iw, last, g, items, p.alarm_acked)
     finally:
         cv.pop()
 
@@ -1198,12 +1229,13 @@ def calm_mark(cv, ix, iy, iw, last, art, g, p):
     return dict(rows=0, calm=art)
 
 
-def alarms_list(cv, ix, iy, iw, last, g, items):
+def alarms_list(cv, ix, iy, iw, last, g, items, acked=0):
     bar_w = 8        # four stacked tracks of twelve become one block; eight still
                      # ranks the ages and leaves the wording room to breathe
     avail = max(0, last - iy + 1)
     label_w = max(run_width(a) for a, _b, _age in items)
-    age_w = max(run_width(f"{a}s") for _n, _o, a in items)
+    ages = [units.age(a) for _n, _o, a in items]
+    age_w = max(run_width(a) for a in ages)
     detail_min = min(run_width(o[-1]) for _n, o, _a in items)
     # What an alarm row must say, in order: which condition, the numbers behind it,
     # how long it has been true. The bar is a second rendering of the age, so it is
@@ -1231,6 +1263,9 @@ def alarms_list(cv, ix, iy, iw, last, g, items):
 
     yy = iy
     for k, (a, bopts, age) in enumerate(items[:shown]):
+        # The row's own formatted age, from the same list `age_w` measured: measuring one string and
+        # drawing another is how a column reserved for `51s` ends up clipping `1m30s`.
+        shown_age = ages[k]
         per = rows[k]
         cv.put(ix, yy, g["alert"], fg=ORG)
         # the label stops where the age starts: at 21 columns the name of the
@@ -1241,9 +1276,9 @@ def alarms_list(cv, ix, iy, iw, last, g, items):
             # age is a magnitude per row, not a gauge with spare capacity to show
             meter(cv, ix + iw - bar_w - age_w - 1, yy, bar_w, "", age, 60,
                   track_end=ix + iw - age_w - 1, text="", bare=True)
-            cv.right(ix + iw, yy, f"{age}s", fg=stale(mix(TXT, S1, .22), age / 120))
+            cv.right(ix + iw, yy, shown_age, fg=stale(mix(TXT, S1, .22), age / 120))
         else:
-            cv.right(ix + iw, yy, f"{age}s", fg=stale(mix(TXT, S1, .22), age / 120))
+            cv.right(ix + iw, yy, shown_age, fg=stale(mix(TXT, S1, .22), age / 120))
         if per == 1:
             if droom >= 4:
                 cv.fit(ix + 2 + label_w + 2, yy, longest(droom, *bopts), fg=DIM)
@@ -1256,7 +1291,7 @@ def alarms_list(cv, ix, iy, iw, last, g, items):
                     cv.fit(ix + 4, yy + extra, longest(iw - 4, *bopts), fg=DIM)
                 else:
                     meter(cv, ix + 4, yy + extra, max(4, iw - 8),
-                          "" if iw < 26 else "active", age, 120, text=f"{age}s")
+                          "" if iw < 26 else "active", age, 120, text=shown_age)
         yy += per
     if shown < len(items):
         extra_n = len(items) - shown
@@ -1265,9 +1300,23 @@ def alarms_list(cv, ix, iy, iw, last, g, items):
                f"+{extra_n} more   [a] all", f"+{extra_n} more"), fg=mix(RED, TXT, .25))
         yy += 1
     else:
-        for line in ([["newest 8s ago", "8s ago"], ["oldest 51s", "51s"],
-                      ["none acknowledged", "none ack"]],
-                     [["[a] detail"], ["[m] mute for 30m"]],
+        # Newest and oldest are read off the rows this card just drew. The approved picture's `8s`
+        # and `51s` are the minimum and maximum of its own four ages, so deriving them reproduces
+        # that frame character for character and stops a live board from printing fixture ages
+        # underneath today's alarms. The `[m] mute` hint that used to share the row below is gone:
+        # nothing binds
+        # `m`, and the card advertising a key with no handler behind it is the defect M18 names.
+        #
+        # Each column still needs a rung short enough to survive the narrowest card it can be given:
+        # `cells` clips what it is handed, so a column with a single option is a column that prints
+        # `[a] de…` at 83 columns, and the key alone is a complete answer.
+        youngest = units.age(min(row[2] for row in items))
+        eldest = units.age(max(row[2] for row in items))
+        for line in ([[f"newest {youngest} ago", f"{youngest} ago"],
+                     [f"oldest {eldest}", eldest],
+                     [f"{acked} acknowledged" if acked else "none acknowledged",
+                      f"{acked} ack" if acked else "none ack"]],
+                     [["[a] detail", "[a]"]],
                      [["alarms persist until the condition clears"]]):
             if yy > last:
                 break
@@ -1297,7 +1346,11 @@ def d_stack(cv, x, y, w, h, g, p):
             cv.fit(ix, iy + 1, longest(iw, f"{len(names)} checked   {failing} failing",
                                        f"{len(names)} healthy"), fg=DIM)
         if iy + 2 <= y + h - 2:
-            cv.fit(ix, iy + 2, longest(iw, "full tool pass 41m ago", "full 41m ago"),
+            # Two of the four rungs, matching the row the approved picture drew: the named verdict,
+            # then the age with "ago".
+            full = _check_age(p, "full")
+            full = full if isinstance(full, tuple) else ("", "", "", "")
+            cv.fit(ix, iy + 2, longest(iw, full[0], full[2]),
                    fg=FAINT)
         cv.pop()
         return
@@ -1325,15 +1378,25 @@ def d_stack(cv, x, y, w, h, g, p):
                f"{len(shown_hist)} checks"), fg=FAINT)
         used += 2
     if used <= y + h - 2:
-        cv.fit(ix, y + h - 2, longest(iw, "full tool pass 41m ago   quick 2h 13m ago",
-                                      "full pass 41m ago", "full 41m"), fg=FAINT)
+        # Both verdicts on one row while the width affords it, then the short pair, then either one
+        # alone: the same degradation the literal ladder expressed, now driven by what was reported.
+        full, quick = _check_age(p, "full"), _check_age(p, "quick")
+        full = full if isinstance(full, tuple) else ("", "", "", "")
+        quick = quick if isinstance(quick, tuple) else ("", "", "", "")
+        # Both verdicts while the width affords them, then the full-mode row alone at two shorter
+        # phrasings -- the same ladder the literal expressed, now driven by reported ages. The
+        # second verdict keeps its short form in the pair: the row is about the run that matters,
+        # and naming both checks in full at 40 characters leaves the age out of the sentence it
+        # belongs to.
+        both = "   ".join(part for part in (full[0], quick[2]) if part)
+        rungs = [rung for rung in (both, full[1], full[3]) if rung]
+        cv.fit(ix, y + h - 2, longest(iw, *(rungs or ("",))), fg=FAINT)
     cv.pop()
 
 
 # Six core cards, plus whatever the selected modules declared. Nothing from here down may name a
 # module: the painter that used to hold ComfyUI's content is gone, and a new module arrives by
-# adding
-# a manifest rather than by editing this file (M4).
+# adding a manifest rather than by editing this file (M4).
 REGISTRY = build(
     {c.id: dataclasses.replace(c, paint=fn) for c, fn in zip(
         _CORE_CARDS,
@@ -1356,25 +1419,80 @@ def too_small_notice(cv, W, H, m):
     cv.text(max(1, (W - run_width(short)) // 2), max(0, H // 2), short, fg=AMB)
 
 
+def _check_age(p, mode: str) -> str:
+    """`full 41m ago`, from the seconds the collector measured. Empty when nobody reported one.
+
+    The card used to print a fixed verdict line, which on a live board was a claim about a check
+    that may never have run. An absent age is now an absent phrase, and the row that would have
+    carried it carries the other mode's phrase instead or nothing at all.
+    """
+    key = f"service_check_{mode}_age_seconds"
+    value = p.stats.get(key) if p.stats else None
+    if value is None:
+        return ""
+    minutes = int(float(value) // 60)
+    hours, minutes = divmod(minutes, 60)
+    span = f"{hours}h {minutes:02d}m" if hours else f"{minutes}m"
+    # Four rungs, in the order the approved picture offered them: the named verdict, the same
+    # without "tool", the age with "ago", and the bare age. A row that can only afford the last is
+    # still saying which check and how long ago, which is the whole content of the line.
+    return (f"{mode} tool pass {span} ago", f"{mode} pass {span} ago",
+            f"{mode} {span} ago", f"{mode} {span}")
+
+
+def format_uptime(seconds: float) -> str:
+    """An elapsed span as the header shows it: ``2h 14m``, or ``41m`` under an hour.
+
+    Owned here rather than at each call site because the header and the busy-window line on the
+    throughput card must not round the same interval differently.
+    """
+    minutes = int(seconds // 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h {minutes:02d}m" if hours else f"{minutes}m"
+
+
 def draw_board(W, H, g, reg=None, draining=False, quiet=False, p=None, cache=None,
-               refused=0):
+               refused=0, notice=None, view=None, model=None, state=None):
     p = p if p is not None else props_from_fixtures()
     cv = Canvas(W, H)
-    rects, dropped, m = plan(W, H, draining, cards=REGISTRY.layout(),
+    rects, dropped, m = plan(W, H, draining or notice is not None,
+                             cards=REGISTRY.layout(),
                              bands=REGISTRY.bands(), token=p.token)
     if m["too_small"]:
         too_small_notice(cv, W, H, m)
         return cv
     # the effect, not the tool: caffeinate/inhibit/execution-state are three names
     # for one switch, and the operator only cares whether the host is held awake
-    tail = (f"{g['power']} awake on   {g['bell']} notify unfocused   "
-            f"{g['tag']} truecolor   {g['pass']} 6/6")
-    meta = (f"{g['clock']} up 2h 14m   {g['server']} Darwin/x86_64"
-            if W > 96 else f"{g['clock']} up 2h 14m")
+    # Every word in the header is a fact somebody reported. The counts come from the services the
+    # sources named, the platform and uptime from the session, the tier from the operator's own
+    # preference -- and each is dropped when nobody said it, because "6/6" painted over a stack with
+    # no service data is the one header line that would be a lie rather than a gap.
+    session = p.session
+    healthy = sum(1 for _n, ok, _a in p.services if ok)
+    total = len(p.services)
+    bits = []
+    if total:
+        bits.append(f"{g['pass']} {healthy}/{total}")
+    if p.colour_tier:
+        bits.append(f"{g['tag']} {p.colour_tier}")
+    bits.append(f"{g['bell']} notify {p.notify}")
+    if session is not None and getattr(session, "keepawake", False):
+        bits.append(f"{g['power']} awake on")
+    tail = "   ".join(reversed(bits))
+    short_tail = (f"{g['pass']} {healthy}/{total}" if total
+                  else (bits[-1] if bits else ""))
+    meta_bits = []
+    up = getattr(session, "uptime_seconds", None) if session is not None else None
+    if up is not None:
+        meta_bits.append(f"{g['clock']} up {format_uptime(up)}")
+    platform = getattr(session, "platform", "") if session is not None else ""
+    if platform:
+        meta_bits.append(f"{g['server']} {platform}")
+    meta = "   ".join(meta_bits) if W > 96 else (meta_bits[0] if meta_bits else "")
     cv.push(0, 0, W, 1)
     brand = f" {g['bolt']}  Kimi Harness"
     cv.text(1, 0, brand, fg=THEME.ink["brand"])
-    right = longest(W - run_width(brand) - 6, tail, f"{g['pass']} 6/6", "6/6")
+    right = longest(W - run_width(brand) - 6, tail, short_tail)
     cv.right(W - 1, 0, right, fg=THEME.ink["meta"])
     room = W - 5 - run_width(brand) - run_width(right)
     if room > 10:
@@ -1388,8 +1506,16 @@ def draw_board(W, H, g, reg=None, draining=False, quiet=False, p=None, cache=Non
         # on it" in a form that stays true until something else happens. It changes the bytes on the
         # screen, which is what makes the refusal observable at all -- an identical repaint emits
         # nothing, and an operator who pressed a key and saw nothing would press it again.
-        banner = "Stopping harness when all requests are finished, press x to cancel"
-        msg = banner if not refused else f"{banner}  \u00b7  {refused} ignored"
+        #
+        # The one banner row carries whichever standing message is live, and both of its sources are
+        # owned elsewhere: drain's wording comes from `MODES`, which is the same table the mode's
+        # escape key and the refusal banner read, and a confirm prompt comes from the caller that
+        # armed it. This painter used to spell the drain sentence out a second time, which is how a
+        # mode can be renamed in one place and lie in another.
+        ladder = tuple(notice) if notice else MODES["drain"].label
+        msg = longest(W - 2, *ladder) or (ladder[-1] if ladder else "")
+        if refused:
+            msg = f"{msg}  \u00b7  {refused} ignored"
         if run_width(msg) + 4 <= W - 2:
             centre = max(1, (W - run_width(msg)) // 2)
             cv.text(centre, 1, msg, fg=WHITE)
@@ -1456,8 +1582,34 @@ def draw_board(W, H, g, reg=None, draining=False, quiet=False, p=None, cache=Non
     cands = [tier for tier in KEYS
              if all(run_width(item) <= width for item, width in
                     zip(tier, even_widths(keys_room, len(tier)), strict=True))]
-    cands = cands or [KEYS[-1]]
-    items = list(cands[0])
+    items = list(cands[0]) if cands else list(KEYS[-1])
+    # Choosing a tier is only the first of the two reductions. Adding a key lengthens every row it
+    # appears in, so a tier that was affordable last revision may now have an item wider than its
+    # own equal column -- and `cells` clips a column rather than refusing to draw it, which is how
+    # the footer starts printing `[q] qu…`. Dropping whole entries, least load-bearing first, keeps
+    # the rule the sentence above states: an item is shown complete or not at all. `q` and `?` are
+    # never dropped -- one is the only way out, the other is how the dropped names are found.
+    essential = ("[q]", "[?]")
+    while len(items) > 1:
+        widths = even_widths(keys_room, len(items))
+        too_wide = [index for index, (item, width) in enumerate(zip(items, widths, strict=True))
+                    if run_width(item) > width]
+        if not too_wide:
+            break
+        droppable = [index for index in reversed(too_wide)
+                     if not items[index].startswith(essential)]
+        if not droppable:
+            break
+        del items[droppable[0]]
+    # What is left is the set that cannot be dropped, so the words go before the keys do: `[q]` is a
+    # complete statement of the key that leaves, and `[q] qu…` is a fragment of one that could be
+    # anything. The bare form is the last rung of the approved ladder for exactly this reason, and
+    # reaching it by shortening rather than by clipping is what keeps "shrinks to fit" true at 80
+    # columns with the session URL on the same row.
+    widths = even_widths(keys_room, len(items))
+    items = [item if run_width(item) <= width
+             else (item[:item.index("] ") + 1] if "] " in item else item)
+             for item, width in zip(items, widths, strict=True)]
     cells(cv, 1, fy, keys_room, [[i] for i in items], fgs=[DIM] * len(items))
     if keep_tok and not two:
         cv.right(W - 1, fy, tok, fg=THEME.ink["token"])
@@ -1471,6 +1623,17 @@ def draw_board(W, H, g, reg=None, draining=False, quiet=False, p=None, cache=Non
         if keep_tok:
             cv.right(W - 1, fy + 1, tok, fg=THEME.ink["token"])
     cv.pop()
+    if view is not None:
+        # Painted last, and clipped to the region the cards had. The header, the drain banner, the
+        # ticker and the legend all stay readable under a panel, because the legend is how the
+        # operator finds the key that leaves it -- and a view that hid it would be a modal with no
+        # exit in sight. Nothing here displaces a card: the cards are already in the grid and the
+        # panel draws over them, which is what keeps a drill-down from being a layout change wearing
+        # a costume.
+        px, py, pw, ph = overlay.region(m, rects)
+        overlay.panel(cv, px, py, pw, ph, g, title=overlay.title_for(view.title, pw),
+                      rows=view.rows(p, model, state), accent=view.accent,
+                      foot="esc to close")
     return cv
 
 
@@ -1501,7 +1664,7 @@ def _card_props(name, p):
         "throughput": (p.token_series, p.chart_reserve, p.images),
         "requests": (p.requests, p.bar_mode),
         "lanes": (p.lanes,),
-        "alarms": (p.alarms, p.calm_art),
+        "alarms": (p.alarms, p.calm_art, p.alarm_acked),
         "stack": (),
         "module": (),
     }[name]

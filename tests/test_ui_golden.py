@@ -99,7 +99,7 @@ class Falsifiability(unittest.TestCase):
         defect the next test characterises: `LANES` and `RATE_SERIES` are consulted while painting,
         `CAP_FRAC` and `CALM_ART` were frozen into a signature at import.
         """
-        import board
+        from board import cards as board
 
         original = board.LANES
         board.LANES = [("only", "1", "2", "3", "4%", 5)]
@@ -157,7 +157,7 @@ class Falsifiability(unittest.TestCase):
         """
         import dataclasses
 
-        import board
+        from board import cards as board
         from ui.glyph.tier import NF_G
 
         probe = (160, 48)

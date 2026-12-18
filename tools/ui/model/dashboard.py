@@ -10,12 +10,10 @@ figure, its share of the pool and the colour that expresses its pressure are thr
 number rather than three numbers that can disagree (M2, M7).
 
 Correlation is a first-class field. A request belongs to `Key(session, turn, sequence)`, which is
-what
-makes conversation-scoped eviction statistics and "which lane is this waiting behind" answerable at
-all. The operator's ruling was that the key must exist but must not be prominent, so the model
-carries
-it and the view renders a short label derived from it -- a label is a presentation of the key, not a
-substitute for it.
+what makes conversation-scoped eviction statistics and "which lane is this waiting behind"
+answerable at all. The operator's ruling was that the key must exist but must not be prominent, so
+the model carries it and the view renders a short label derived from it -- a label is a presentation
+of the key, not a substitute for it.
 """
 
 from __future__ import annotations
@@ -80,8 +78,7 @@ class PoolFacts:
 
     `budget` is a policy figure the proxy enforces, not a number the board may infer: the difference
     between "the pool is 92% full" as an accounting figure and as an estimate is what alarm rules
-    turn
-    on, so the model carries which one it is (M26).
+    turn on, so the model carries which one it is (M26).
     """
 
     budget: int
@@ -205,9 +202,8 @@ class EvictionFacts:
     """Image-trimming counters, scoped to a conversation rather than to the process.
 
     Scoped deliberately: an operator asking "what did context reduction cost this session" means the
-    session they are looking at, and process-lifetime totals mix conversations that happen to
-    share a
-    container (M9's note on correlation).
+    session they are looking at, and process-lifetime totals mix conversations that happen to share
+    a container (M9's note on correlation).
     """
 
     seen: int = 0
@@ -304,6 +300,46 @@ class SessionFacts:
     platform: str = ""
     host_memory: str = ""
     host_disk: str = ""
+    #: How long the stack has been up, as the launcher measured it. None until something reports it:
+    #: the board's own clock started when the board started, and presenting that as the session's
+    #: uptime would be a number that is wrong in a way nobody can see.
+    uptime_seconds: float | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class HostAction:
+    """The host's answer to one action the operator asked for.
+
+    A type rather than the collector's mapping, because the model is the board's cache key and a
+    dict inside it would make that unhashable -- and because naming the fields is what turns `ok:
+    false` plus some word the host invented into something a view can branch on and a test can
+    assert. Unknown keys in the payload are ignored rather than kept, so a collector field the board
+    has not adopted yet cannot reach the screen.
+    """
+
+    action: str
+    #: The id the board put on the request. Matching an answer to the request it answers is what
+    #: tells a fresh "waiting for the host" apart from last minute's verdict.
+    id: str = ""
+    ok: bool = False
+    error: str = ""
+    service: str = ""
+    lines: tuple[str, ...] = ()
+
+    @classmethod
+    def from_report(cls, row: Any) -> "HostAction | None":
+        """One entry of the collector's `actions` list, or None when it names nothing.
+
+        An answer with no action is dropped rather than defaulted: it could not be matched to a
+        request, and a panel that showed it would be attributing words to an action nobody took.
+        """
+        if not isinstance(row, dict) or not row.get("action"):
+            return None
+        lines = row.get("lines")
+        return cls(action=str(row["action"]), id=str(row.get("id") or ""),
+                   ok=bool(row.get("ok")), error=str(row.get("error") or ""),
+                   service=str(row.get("service") or ""),
+                   lines=tuple(str(line) for line in lines) if isinstance(lines, list) else ())
 
 
 @dataclasses.dataclass(frozen=True)
@@ -332,6 +368,10 @@ class DashboardModel:
     #: counter visible as a missing one instead of quietly becoming a zero (M26).
     stats: Mapping[str, int] = dataclasses.field(default_factory=dict)
     latency: Mapping[str, float] = dataclasses.field(default_factory=dict)
+    #: The host's answers to actions the board asked for, one per action, newest wins. Retained
+    #: across polls rather than cleared by them, because the collector reports an answer only in the
+    #: cycle that drained the request and absence is not a retraction.
+    host_actions: tuple = ()
     #: The board's own recent history, oldest first. Appended by the fold, never by a source: a
     #: source answers "what is true", and only the loop knows *when* it last asked.
     samples: tuple[Sample, ...] = ()

@@ -54,6 +54,12 @@ COMPOSE_PID=""
 PROMPT_MEASURE_PID=""
 DEEP_CHECK_PID=""
 TUI_BUSY_PID=""
+# Two processes exist only while the board is on screen: the collector that carries host facts into
+# the container, and the watchdog that replaces the per-second check the launcher used to do in the
+# foreground while it was waiting on Compose. Both are empty when the launch is not interactive, and
+# `cleanup` treats an empty pid as nothing to kill.
+SNAPSHOT_PID=""
+MODULE_WATCH_PID=""
 # Deliberately not in MODULE_PIDS: the watch loop treats an exited module pid as a failed launch,
 # and a Mac whose caffeinate went away has lost a convenience, not a service.
 KEEPWAKE_PID=""
@@ -100,12 +106,18 @@ cleanup() {
   if [[ -s "${flow_notes:-/nonexistent}" ]]; then
     cat "${flow_notes}"
   fi
-  for pid in ${MODULE_PIDS[@]+"${MODULE_PIDS[@]}"} ${LOCAL_LLM_PIDS[@]+"${LOCAL_LLM_PIDS[@]}"} "${COMPOSE_PID}" "${PROMPT_MEASURE_PID}" "${DEEP_CHECK_PID}" "${KEEPWAKE_PID}" "${TUI_BUSY_PID}"; do
+  # The watchdog has the same problem in the other direction: it runs while the dashboard owns the
+  # screen, so the one thing it has to say -- that a module supervisor died -- cannot be printed over
+  # the board. It goes to a file, and this is where the operator reads it, on the way back to a shell.
+  if [[ -s "${watchdog_log:-/nonexistent}" ]]; then
+    cat "${watchdog_log}"
+  fi
+  for pid in ${MODULE_PIDS[@]+"${MODULE_PIDS[@]}"} ${LOCAL_LLM_PIDS[@]+"${LOCAL_LLM_PIDS[@]}"} "${COMPOSE_PID}" "${PROMPT_MEASURE_PID}" "${DEEP_CHECK_PID}" "${KEEPWAKE_PID}" "${TUI_BUSY_PID}" "${SNAPSHOT_PID}" "${MODULE_WATCH_PID}"; do
     if [[ -n "${pid}" ]]; then
       kill "${pid}" 2>/dev/null || true
     fi
   done
-  for pid in ${MODULE_PIDS[@]+"${MODULE_PIDS[@]}"} ${LOCAL_LLM_PIDS[@]+"${LOCAL_LLM_PIDS[@]}"} "${COMPOSE_PID}" "${PROMPT_MEASURE_PID}" "${DEEP_CHECK_PID}" "${KEEPWAKE_PID}" "${TUI_BUSY_PID}"; do
+  for pid in ${MODULE_PIDS[@]+"${MODULE_PIDS[@]}"} ${LOCAL_LLM_PIDS[@]+"${LOCAL_LLM_PIDS[@]}"} "${COMPOSE_PID}" "${PROMPT_MEASURE_PID}" "${DEEP_CHECK_PID}" "${KEEPWAKE_PID}" "${TUI_BUSY_PID}" "${SNAPSHOT_PID}" "${MODULE_WATCH_PID}"; do
     if [[ -n "${pid}" ]]; then
       wait "${pid}" 2>/dev/null || true
     fi
@@ -690,24 +702,64 @@ deep_service_check() {
   return 0
 }
 
+# The per-second check the launcher used to do in the foreground while it waited on Compose. It has
+# its own process now because the dashboard holds the terminal for that whole interval, and a
+# supervisor that died quietly would leave the board reporting a module nobody is running. It ends the
+# launch with a signal rather than an `exit`, because a background subshell that exits only ends
+# itself; SIGTERM reaches the EXIT trap, which is the one place the stack is taken down.
+module_watchdog() {
+  while kill -0 "${COMPOSE_PID}" 2>/dev/null; do
+    for pid in ${MODULE_PIDS[@]+"${MODULE_PIDS[@]}"}; do
+      if ! kill -0 "${pid}" 2>/dev/null; then
+        echo "A module process exited; inspect ${HARNESS_RUNTIME_DIR} logs" >&2
+        kill -TERM $$
+        return 0
+      fi
+    done
+    sleep 1
+  done
+}
+
 harness_modules start
 # Before Compose, so a model whose weights are already on disk is answering before the agent's
 # first request rather than during it.
 harness_local_models start
 echo "Instance:  ${HARNESS_INSTANCE_ID}"
-echo "Press Ctrl-C to stop everything."
 echo
 
 harness_modules verify
+# Container output goes to a file rather than to this terminal, because from here on the terminal
+# belongs to the dashboard. The two halves of `compose up`'s output are split on purpose. Compose
+# writes the containers' own log stream to stdout and its orchestration -- the pull, the build, the
+# reason a container refused to start -- to stderr, so stdout is discarded and stderr is kept: what an
+# operator needs after a failed launch is the second kind, and the first kind is where Kimi's ready
+# banner lands, whose URL `tools/open_kimi_browser.py` records as something that must not be copied
+# into a new log file. Nothing is lost either way: `[l]` on the board asks the collector for a
+# container's tail, and `docker compose logs` still answers on the host. The file is 600 and lives in
+# the instance directory, which is swept at both ends of a launch.
+compose_log="${HARNESS_RUNTIME_DIR}/compose.log"
+: >>"${compose_log}" && chmod 600 "${compose_log}"
+# The watchdog's one sentence, for the reason two lines above: it fires while the board owns the
+# terminal, so printing there would corrupt the frame the operator is reading. `cleanup` reads this
+# back on the way out.
+watchdog_log="${HARNESS_RUNTIME_DIR}/watchdog.log"
 # searxng-init is expected to exit successfully during startup.
-harness_compose up --remove-orphans --abort-on-container-failure &
+harness_compose up --remove-orphans --abort-on-container-failure \
+  >/dev/null 2>>"${compose_log}" &
 COMPOSE_PID=$!
 stack_started=true
 measure_prompts_after_first_request &
 PROMPT_MEASURE_PID=$!
+# The dashboard is this launch's terminal from here on, when there is a terminal for it to be drawn
+# on. A pipe, a redirected log, and `--non-interactive` all keep today's text output: a board cannot
+# paint into any of them, and the engine's own screen layer refuses to write escapes when stdout is
+# not a terminal, so trying would produce a blank window and no diagnosis.
+board_wanted=false
+[[ -t 1 && "${non_interactive}" != true ]] && board_wanted=true
+
 if wait_for_url http://127.0.0.1:5494/api/v1/healthz "" "" 90; then
   harness_compose exec -T kimi-agent python3 /opt/kimi-runtime/tools/register_workspace.py
-  echo "Kimi Code: http://127.0.0.1:5494 (workspace ready)"
+  [[ "${board_wanted}" == true ]] || echo "Kimi Code: http://127.0.0.1:5494 (workspace ready)"
   warn_stale_prompts
   # Checked before the browser opens, on purpose: a readiness probe that competes with a first
   # session booting beside it can time out for reasons that say nothing about the service.
@@ -729,12 +781,56 @@ if wait_for_url http://127.0.0.1:5494/api/v1/healthz "" "" 90; then
   # Selected local models were installed, sized, and validated before Compose.
   python3 tools/open_kimi_browser.py docker compose --env-file "${root}/.env" "${HARNESS_COMPOSE_FILES[@]}" || true
 else
-  echo "Kimi web did not become ready for workspace registration; inspect the startup logs." >&2
+  echo "Kimi web did not become ready for workspace registration; inspect ${compose_log}." >&2
   exit 1
 fi
+
+if [[ "${board_wanted}" == true ]]; then
+  # The collector crosses the boundary the container cannot: it is on the host, so it can ask Docker
+  # what the containers are doing and read Kimi's ready banner off the launcher's own log, then push
+  # the answer in through `compose exec`. It is a plain background process because everything it does
+  # is additive -- a board with no collector still polls the proxy in-network and says the stack facts
+  # are stale, which is the correct degraded state rather than a frozen one.
+  python3 tools/harness_snapshot.py --runtime-dir "${HARNESS_RUNTIME_DIR}" -- \
+    docker compose --env-file "${HARNESS_ROOT}/.env" "${HARNESS_COMPOSE_FILES[@]}" \
+    >>"${HARNESS_RUNTIME_DIR}/snapshot-collector.log" 2>&1 &
+  SNAPSHOT_PID=$!
+  : >"${watchdog_log}" && chmod 600 "${watchdog_log}"
+  module_watchdog >>"${watchdog_log}" 2>&1 &
+  MODULE_WATCH_PID=$!
+  # `|| board_status=$?` rather than a bare call then `$?`: `set -e` is on, so a board that exits
+  # non-zero would end this script on the spot and take the EXIT trap -- and the stack -- down with
+  # it, which is the precise opposite of the policy two lines below. Pre-setting the variable is what
+  # makes the success path readable.
+  board_status=0
+  harness_compose exec -t kimi-agent env PYTHONPATH=/opt/kimi-runtime/tools \
+    python3 -m board --live || board_status=$?
+  if [[ "${board_status}" != 0 ]]; then
+    # `q` returns 0, and that is the only way the dashboard stops the harness. Anything else means the
+    # interface could not be drawn -- no TTY through `exec`, a broken asset mount, a defect in a frame
+    # -- and a broken terminal is not a reason to take a working session away from the operator. The
+    # stack stays up, the launcher says so, and the wait below goes back to what it was.
+    echo "The dashboard could not be drawn (status ${board_status}); the harness is still running." >&2
+    echo "  container output: ${compose_log}" >&2
+    echo "  collector output: ${HARNESS_RUNTIME_DIR}/snapshot-collector.log" >&2
+    echo "  stop the harness with Ctrl-C, or open a terminal with ./shell.sh" >&2
+    # The collector's only consumer was the board, so it stops with it. The watchdog stays: a module
+    # supervisor dying is still a broken launch, whether or not anything is drawing it.
+    kill "${SNAPSHOT_PID}" 2>/dev/null || true
+    wait "${SNAPSHOT_PID}" 2>/dev/null || true
+    SNAPSHOT_PID=""
+    while kill -0 "${COMPOSE_PID}" 2>/dev/null; do
+      sleep 1
+    done
+    wait "${COMPOSE_PID}"
+  fi
+  # Stopped by request: the EXIT trap tears the stack down, which is what `q` promised on screen.
+  exit 0
+fi
+
 while kill -0 "${COMPOSE_PID}" 2>/dev/null; do
   for pid in ${MODULE_PIDS[@]+"${MODULE_PIDS[@]}"}; do
-    kill -0 "${pid}" 2>/dev/null || { echo "A module process exited; inspect ${HARNESS_RUNTIME_DIR} logs" >&2; exit 1; }
+    kill -0 "${pid}" 2>/dev/null || { echo "A module process exited; inspect ${compose_log}" >&2; exit 1; }
   done
   sleep 1
 done

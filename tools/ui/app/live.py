@@ -35,13 +35,15 @@ from ui.model.dashboard import (
     Alarm,
     DashboardModel,
     Event,
+    HostAction,
     Sample,
     empty,
 )
 from ui.source.base import Reading, SourceLoop, now
 
-#: What a poll's failure has to say. The id is stable across a restart because acknowledgement is
-#: keyed on it, and an alarm that renames itself clears its own history by accident.
+#: The two rungs at which the shared in-flight pool is worth telling the operator about. Amber at
+#: 90% because a lane can still be admitted and is about to be queued behind something large; alarm
+#: at 99.5% because at that point the next request has no context left to reserve and will wait.
 POOL_WARN = 0.90
 POOL_ALARM = 0.995
 
@@ -56,6 +58,8 @@ OPTIONAL_MISSING = frozenset({"engines"})
 class Rule:
     """One condition the operator should be told about, and the words for it when it fires."""
 
+    #: Stable across a restart because acknowledgement is keyed on it, and an alarm that renames
+    #: itself clears its own history by accident.
     alarm_id: str
     severity: str
     #: The row's left column. Spelled here rather than derived from `alarm_id` at paint time, so
@@ -82,6 +86,21 @@ def _failing(model: DashboardModel) -> tuple[str, ...]:
 
 def _services_named(model: DashboardModel, name: str) -> tuple:
     return tuple(s for s in model.services if s.name == name)
+
+
+def _refused_text(model: DashboardModel) -> str:
+    """The host's own words for each refusal, joined onto one row."""
+    return "; ".join(f"{a.action}: {a.error or 'no reason given'}" for a in _refused(model))
+
+
+def _refused(model: DashboardModel) -> tuple:
+    """Host answers that said no.
+
+    A refusal outlives its panel on purpose: an action the operator asked for and never saw complete
+    is the kind of thing a session loses an hour to, and the row that named it is one keypress away
+    from being closed.
+    """
+    return tuple(a for a in model.host_actions if not a.ok)
 
 
 RULES: tuple[Rule, ...] = (
@@ -123,6 +142,16 @@ RULES: tuple[Rule, ...] = (
         text=lambda m: "failing: " + ", ".join(n for n in _failing(m) if n != "policy"),
         reason="a container that died takes its lane with it, and the request that was queued for "
                "it will simply never start",
+    ),
+    Rule(
+        alarm_id="host-refused",
+        label="host refused",
+        severity="warn",
+        when=lambda m: bool(_refused(m)),
+        text=_refused_text,
+        reason="the operator asked the host for something through the board and the host said it "
+               "could not do it. The panel it was asked from shows the same sentence; this is what "
+               "makes it visible after the panel is closed, which is when it matters",
     ),
     # No rule here for "the board stopped hearing from the stack". That condition reaches no
     # part of the model -- a failed poll is an absence of facts, not a fact -- so no function
@@ -248,7 +277,77 @@ def _fold_compose(model, reading: Reading):
         model.services, tuple(reading.value or ()), origin=reading.source)), ()
 
 
-FOLD = {"proxy": _fold_proxy, "session": _fold_session, "compose": _fold_compose}
+def _fold_host(model, reading: Reading):
+    """Split one host snapshot into the three parts of the model it can legitimately fill.
+
+    The collector carries services, session facts and the service-check ages in a single delivery,
+    because the round trip across the container boundary is the expensive part and one call is what
+    makes it cheap. Folding them apart here -- rather than at each source -- keeps the transport's
+    convenience out of the model's shape, and keeps every block's own merge rule intact: services
+    replace by origin, session facts merge, absence is reported as a missing field.
+
+    A block that is *not in the payload* is left alone rather than cleared. The collector omits what
+    the host did not answer, and the board must not turn that omission into a claim that the host
+    has nothing.
+    """
+    from ui.model.dashboard import ServiceFacts
+    from ui.source.session import fold_session
+
+    payload = reading.value or {}
+    missing: list[str] = []
+    folded = model
+
+    services = payload.get("services")
+    if isinstance(services, list) and services:
+        from ui.model.dashboard import merge_services
+
+        facts = tuple(
+            ServiceFacts(
+                name=str(row.get("name", "")),
+                # `running` with a failing healthcheck is `degraded`, and that distinction is the
+                # only reason this card beats `docker ps` output on a scrollback: a container that
+                # is up and wrong is neither healthy nor dead.
+                state=("failed" if str(row.get("state", "")).lower()
+                       in {"exited", "dead", "created"}
+                       else "degraded" if str(row.get("health", "")).lower() == "unhealthy"
+                       else "ok" if str(row.get("state", "")).lower() == "running"
+                       else "unknown"),
+                detail=str(row.get("health") or row.get("state") or ""),
+                origin="host")
+            for row in services if isinstance(row, dict) and row.get("name"))
+        folded = folded.merged(
+            services=merge_services(folded.services, facts, origin="host"))
+    elif "services" not in payload:
+        missing.append("host.services")
+
+    session = payload.get("session")
+    if isinstance(session, dict) and session:
+        folded = fold_session(folded, session)
+    elif "session" not in payload:
+        missing.append("host.session")
+
+    check = payload.get("service_check")
+    if isinstance(check, dict) and check:
+        folded = folded.merged(stats={**folded.stats,
+                                      **{f"service_check_{key}": float(value)
+                                         for key, value in check.items()}})
+    answers = payload.get("actions")
+    if isinstance(answers, list) and answers:
+        newest = {}
+        for row in answers:
+            action = HostAction.from_report(row)
+            if action is not None:
+                newest[action.action] = action
+        if newest:
+            held = [row for row in folded.host_actions if row.action not in newest]
+            folded = folded.merged(host_actions=(*held, *newest.values()))
+    for problem in payload.get("problems") or ():
+        missing.append(f"host:{problem}")
+    return folded, tuple(missing)
+
+
+FOLD = {"proxy": _fold_proxy, "session": _fold_session, "compose": _fold_compose,
+        "host": _fold_host}
 
 
 def fold_reading(model, reading: Reading):
@@ -307,6 +406,36 @@ class LiveBoard:
         self.clock = clock
         self.model = model if model is not None else empty()
         self.renditions = 0
+        #: The last answer each source gave, and the field names it said it was missing. Held here
+        #: because they are the board's own memory rather than a fact about the stack: no source
+        #: knows about the others, and only the thing folding them together can say which source a
+        #: silence belongs to. See :meth:`source_alarms`.
+        self.readings: dict[str, Reading] = {}
+        self.missing: dict[str, tuple[str, ...]] = {}
+
+    def source_alarms(self, at: float) -> tuple[Alarm, ...]:
+        """What the board can say about its own sight, across every source it polls.
+
+        Derived from the last reading of *each* source and not from the one being folded, which is
+        the difference between a one-source board that works and a two-source board that thrashes.
+        `merge_alarms` drops whatever the new list omits -- that is how an alarm gets cleared -- so
+        a question asked as "what is wrong, given this reading" answers completely about the proxy
+        and not at all about the host, and the host's alarm was therefore cleared and re-raised on
+        every alternate poll. Each re-raise resets `first_seen`, so the age the card prints changed
+        every second and an idle board with two sources never stopped repainting.
+        """
+        out = list(unavailable_alarms(tuple(self.readings.values()), at=at))
+        for source, names in self.missing.items():
+            # A source that did not answer has said nothing about which fields it omits, and its
+            # blindness is already an alarm above. Saying both would be two rows about one problem.
+            reading = self.readings.get(source)
+            if reading is None or not reading.ok:
+                continue
+            out.extend(Alarm(alarm_id=f"missing-{name}", severity="warn",
+                             text=f"the report did not carry {name}", first_seen=at,
+                             label="incomplete report")
+                       for name in names if name not in OPTIONAL_MISSING)
+        return tuple(out)
 
     def apply(self, reading: Reading) -> str:
         """Fold one reading in. Returns the reach of the change, in the loop's own vocabulary.
@@ -321,27 +450,26 @@ class LiveBoard:
         in place the moment the pool stops changing.
         """
         at = self.clock()
+        self.readings[reading.source] = reading
+        self.missing.pop(reading.source, None)
         if not reading.ok:
-            # One merge, against the list the board actually had. The two-step this replaces folded
-            # the previous alarms into an empty `wanted` -- which yields nothing -- and then merged
-            # the blindness into that, so every failed poll reset the age of the very alarm it was
-            # raising. `first_seen` is the figure the card prints.
-            blind = unavailable_alarms((reading,), at=at)
+            # The rules still hold or still do not, whatever this poll said: the model underneath
+            # them is unchanged, so its alarms are re-derived rather than dropped. The two-step this
+            # replaced folded the previous alarms into an empty `wanted` -- which yields nothing --
+            # and merged the blindness into that, so every failed poll reset the age of the very
+            # alarm it was raising. `first_seen` is the figure the card prints.
             self.model = self.model.merged(
-                alarms=merge_alarms(self.model.alarms, blind, at=at))
+                alarms=merge_alarms(self.model.alarms,
+                                    alarms_for(self.model) + self.source_alarms(at), at=at))
             self.renditions += 1
             return "paint"
 
         before = self.model
         folded, missing = fold_reading(self.model, reading)
         self.model = folded
+        if missing:
+            self.missing[reading.source] = missing
 
-        wanted = (alarms_for(self.model)
-                  + unavailable_alarms((reading,), at=at)
-                  + tuple(Alarm(alarm_id=f"missing-{name}", severity="warn",
-                                text=f"the report did not carry {name}", first_seen=at,
-                                          label="incomplete report")
-                          for name in missing if name not in OPTIONAL_MISSING))
         self.model = self.model.merged(
             # `before.alarms`, not `self.model.alarms`: the proxy fold clears the board's derived
             # alarms on its way out -- it must not lose a different source's, and re-deriving its
@@ -349,7 +477,8 @@ class LiveBoard:
             # reset every `first_seen` once a second. That churn was not only a wrong age on the
             # card: an alarm whose identity tuple differs each poll makes an unchanged board repaint
             # forever, which is the property `tests/test_ui_idle.py` exists to hold.
-            alarms=merge_alarms(before.alarms, wanted, at=at))
+            alarms=merge_alarms(before.alarms,
+                                alarms_for(self.model) + self.source_alarms(at), at=at))
         # Only the poll that carries pool figures advances the plot. A session or Compose reading
         # answers a different question, and letting it append a sample would claim a fresh
         # reading of an allowance nobody was just asked about -- and repaint the frame to show it.

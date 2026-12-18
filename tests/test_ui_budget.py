@@ -123,13 +123,13 @@ class FrameBudget(unittest.TestCase):
 
     def test_paint_emits_a_small_frame_when_nothing_moved(self):
         """The claim that makes retained surfaces worth having, re-asserted after the split."""
-        import ansi
+        from ui.shell import emit
         board = golden.spec()
         tier_module = __import__("ui.glyph.tier", fromlist=["NF_G"])
         first = board.draw_board(160, 48, tier_module.NF_G)
-        full = len(ansi.paint(first))
+        full = len(emit.paint(first))
         again = board.draw_board(160, 48, tier_module.NF_G)
-        tiny = ansi.paint(again, first)
+        tiny = emit.paint(again, first)
         self.assertLess(len(tiny), full / 20,
                         f"an unchanged repaint emitted {len(tiny)} of {full} bytes")
 

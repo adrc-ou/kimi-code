@@ -65,6 +65,24 @@ def duration(seconds: float | None) -> str:
     return f"{int(whole // 3600)}h{int(whole % 3600 // 60):02d}m"
 
 
+def age(seconds: float | None) -> str:
+    """How long a condition has been true, at the resolution an alarm row can spend.
+
+    `duration` keeps a tenth below a minute because a request table has to tell 0.4s from 3.9s; an
+    alarm that has held for fourteen seconds gains nothing from the tenth, and the row has about
+    five columns for the whole figure. Past a minute the two agree, so this hands over. Formatting
+    the figure here rather than at the call site is the point: `f"{seconds}s"` on a live board
+    printed `4.839706295999349s`, because a real elapsed time is a float and the mock picture's were
+    integers.
+    """
+    if seconds is None:
+        return BLANK
+    whole = max(0.0, float(seconds))
+    if whole < 60.0:
+        return f"{int(whole)}s"
+    return duration(whole)
+
+
 def per_second(tokens: int | None, seconds: float | None) -> str:
     """Generated tokens per second, or the dash when there is no window to divide by.
 

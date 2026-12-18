@@ -61,8 +61,10 @@ STORE = _HERE / "approved.json.gz"
 #: This is the *spec* module rather than the board, because the spec is what enumerates the
 #: approved shapes and it imports the board itself. It uses flat imports (``from board import
 #: *``), so its own directory goes on the path before it is imported.
-_SPEC_MODULE = "spec"
-_SPEC_DIR = _HERE.parents[2] / "dashboard"
+_SPEC_MODULE = "board.spec"
+#: The board package lives under tools/, and importing it by name is what makes the golden store
+#: capture the same picture the launcher paints rather than a parallel one assembled here.
+_BOARD_ROOT = _HERE.parents[2] / "tools"
 
 _cache: dict[str, Any] | None = None
 
@@ -74,14 +76,14 @@ def spec() -> Any:
         return _cache
     import importlib
 
-    if not _SPEC_DIR.is_dir():
-        raise RuntimeError(f"no approved picture to compare against: {_SPEC_DIR} is absent")
-    if str(_SPEC_DIR) not in sys.path:
-        sys.path.insert(0, str(_SPEC_DIR))
+    if not _BOARD_ROOT.is_dir():
+        raise RuntimeError(f"no approved picture to compare against: {_BOARD_ROOT} is absent")
+    if str(_BOARD_ROOT) not in sys.path:
+        sys.path.insert(0, str(_BOARD_ROOT))
     try:
         _cache = importlib.import_module(_SPEC_MODULE)
     except ImportError as exc:
-        raise RuntimeError(f"cannot import the approved-shape spec from {_SPEC_DIR}") from exc
+        raise RuntimeError(f"cannot import the approved-shape spec from {_BOARD_ROOT}") from exc
     return _cache
 
 

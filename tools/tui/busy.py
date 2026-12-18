@@ -18,10 +18,14 @@ from .cells import MOVE, RESET, SYNC_OFF, SYNC_ON
 
 if __package__.startswith("tools."):
     from ..private_file import write_private_json
+    from ..ui.shell.screen import CLAIM
 else:
     from private_file import write_private_json
+    from ui.shell.screen import CLAIM
 
-CLAIM = "screen-claim"
+# CLAIM comes from the engine rather than being restated here: the claim file is read and written
+# from both sides, and a second literal would be a launcher looking for a borrow the engine recorded
+# under another name.
 STATE = "screen-wait.json"
 LOCK = "screen-render.lock"
 INTERVAL = 0.1

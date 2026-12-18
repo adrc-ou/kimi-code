@@ -1,7 +1,6 @@
 """Keys pressed into a real terminal, answered by the real app.
 
-The unit tests prove the dispatcher's rules. They cannot prove the wiring: that a byte
-read from
+The unit tests prove the dispatcher's rules. They cannot prove the wiring: that a byte read from
 stdin reaches `keymap.lookup`, that the returned reach actually reaches the loop, and that the loop
 then repaints. Only driving the live process does that, and this uses the same pty harness
 idle-session guarantee, for the same reason -- the code path a unit test constructs is the code path
@@ -20,6 +19,7 @@ import select
 import shutil
 import signal
 import struct
+import subprocess
 import sys
 import tempfile
 import termios
@@ -28,6 +28,11 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+
+from board import runtime  # noqa: E402  (the two exit statuses are asserted, not retyped)
+from ui.app.overlay import MODES  # noqa: E402  (the drain banner's own words, not a copy of them)
+
 ANSI = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b[()][0-9A-B]|\x1b[>=]|\x1b\][^\x07]*\x07")
 
 
@@ -58,13 +63,22 @@ class KeysReachTheApp(unittest.TestCase):
         return ["--tier", "nerd"]
 
     def setUp(self):
+        # Created by the parent, read by the child: the board under test writes its preferences here
+        # rather than wherever this developer happens to keep theirs.
+        self.settings_root = tempfile.mkdtemp(prefix="board-settings-")
+        self.addCleanup(shutil.rmtree, self.settings_root, True)
         pid, fd = pty.fork()
         if pid == 0:
             os.environ["TERM"] = "xterm-256color"
+            os.environ["PYTHONPATH"] = str(ROOT / "tools")
+            # A board that writes its preferences where the developer keeps them is a test with a
+            # side effect no assertion catches: turning on a font from a test run would change the
+            # next real launch.
+            os.environ["HARNESS_SETTINGS_ROOT"] = self.settings_root
             try:
                 os.execvp(  # noqa: S606  (our own app, fixed argv, no shell)
                     sys.executable,
-                    [sys.executable, str(ROOT / "dashboard" / "app.py"), *self.argv()])
+                    [sys.executable, "-m", "board", *self.argv()])
             except OSError:
                 os._exit(127)
         self.pid, self.fd = pid, fd
@@ -91,7 +105,7 @@ class KeysReachTheApp(unittest.TestCase):
         pid = getattr(self, "pid", None)
         if pid:
             try:
-                os.write(self.fd, b"q")
+                os.write(self.fd, b"qq")     # the confirm ladder: one press only asks
                 time.sleep(0.2)
             except OSError:
                 pass
@@ -113,18 +127,23 @@ class KeysReachTheApp(unittest.TestCase):
         os.write(self.fd, key.encode() if isinstance(key, str) else key)
         return ANSI.sub("", _drain(self.fd, wait).decode("utf-8", "replace"))
 
+    #: The widest rung of the drain banner, read from the table that draws it. Spelled as a literal
+    #: here, these three tests failed the day the wording changed for honesty's sake -- and passed
+    #: nothing but their own text. `TheBannerSaysWhatItMeans` owns the wording; these own the
+    #: wiring.
+    DRAIN = MODES["drain"].label[0]
+
     def test_x_brings_up_the_drain_banner(self):
         # not already showing
-        self.assertNotIn("Stopping harness when all requests are finished", self.plain)
+        self.assertNotIn(self.DRAIN, self.plain)
         after = self.press("x")
-        self.assertIn("Stopping harness when all requests are finished", after,
-                      "pressing x did not put the mode banner on the screen")
+        self.assertIn(self.DRAIN, after, "pressing x did not put the mode banner on the screen")
 
     def test_x_again_takes_it_away(self):
         """The trap the unit tests found: a mode whose only exit is suppressed by itself."""
         self.press("x")
         after = self.press("x")
-        self.assertNotIn("Stopping harness when all requests are finished", after,
+        self.assertNotIn(self.DRAIN, after,
                          "drain mode could not be left with the key that entered it")
 
     def test_a_refused_key_still_produces_a_frame(self):
@@ -141,18 +160,85 @@ class KeysReachTheApp(unittest.TestCase):
                            "Escape produced no frame at all -- it likely ended the app")
         # The decisive check: a later key still reaches a live process and repaints.
         later = self.press("x")
-        self.assertIn("Stopping harness", later,
+        self.assertIn(self.DRAIN, later,
                       "Escape quit the app instead of closing the overlay")
 
-    def test_q_quits(self):
-        os.write(self.fd, b"q")
-        deadline = time.monotonic() + 3.0
+    def running(self):
+        """Whether the board is still alive, without blocking on it."""
+        done, _status = os.waitpid(self.pid, os.WNOHANG)
+        return done == 0
+
+    def wait_exit(self, seconds=3.0):
+        deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
-            done, _status = os.waitpid(self.pid, os.WNOHANG)
-            if done:
-                return                        # reaped; tearDown sees pid still set but harmless
+            if not self.running():
+                self.pid = 0                  # reaped here; tearDown must not signal a stranger
+                return True
             time.sleep(0.1)
-        self.fail("q did not end the app")
+        return False
+
+    def test_q_asks_and_the_second_q_stops(self):
+        """The ladder, on a real terminal, because the unit tests cannot see the banner row.
+
+        One press must leave the process alive: that is the whole content of the change, and the
+        previous behaviour -- a byte set consulted ahead of the keymap, so ``q``, ``Q``, Escape,
+        Ctrl-C and Ctrl-D all quit -- had no second press to get wrong.
+        """
+        armed = self.press("q")
+        self.assertIn("press q again to stop the harness", armed,
+                      "the first q did not ask")
+        self.assertTrue(self.running(), "a single q stopped the harness")
+        os.write(self.fd, b"q")
+        self.assertTrue(self.wait_exit(), "the second q did not end the board")
+
+    def test_another_key_cancels_the_question(self):
+        """An unrelated keypress answers "no", and nothing stays armed underneath it.
+
+        The decisive frame is the one after the cancel: `r` opens a view, so a later `q` has to
+        leave the view rather than finish a confirmation the operator already declined. Asserting
+        the banner is *gone* is what proves the arm did not survive -- asserting only that the
+        process is alive would pass with the arm intact and the view merely on top of it.
+        """
+        self.press("q")
+        opened = self.press("r")
+        self.assertNotIn("press q again", opened, "the banner outlived the key that cancelled it")
+        after = self.press("q")
+        self.assertNotIn("press q again", after,
+                         "q finished a confirmation the operator had already declined")
+        self.assertTrue(self.running())
+
+    def test_escape_and_ctrl_d_do_not_stop_the_board(self):
+        """Two keys that used to be quit verbs, on the path where a mistake costs the session."""
+        for key, name in ((b"\x1b", "Escape"), (b"\x04", "Ctrl-D")):
+            with self.subTest(key=name):
+                self.press("q")               # arm first: an unarmed Escape is a weaker assertion
+                self.press(key)
+                self.assertTrue(self.running(), f"{name} still ended the board")
+
+    def test_the_second_q_exits_with_the_status_the_launcher_stops_on(self):
+        """A confirmed quit ends the process with 0, because 0 is what tells ``start.sh`` to stop.
+
+        The number is an interface between a Python process and a shell script, and no unit test can
+        see it: those call `main()` and read a returned int, while the launcher reads the exit
+        status of a child that had a real terminal and a `compose exec` between the two.
+        """
+        self.assertIn("press q again", self.press("q", wait=0.5),
+                      "the first press did not ask")
+        os.write(self.fd, b"q")
+        deadline = time.monotonic() + 10.0
+        status = None
+        while time.monotonic() < deadline:
+            pid, waited = os.waitpid(self.pid, os.WNOHANG)
+            if pid:
+                status = waited
+                break
+            time.sleep(0.05)
+        # Reaped here, so tearDown neither signals an unrelated process nor waits on one that is
+        # gone.
+        self.pid = None
+        self.assertIsNotNone(status, "a confirmed quit never ended the process")
+        self.assertTrue(os.WIFEXITED(status), f"the board ended on a signal: {status}")
+        self.assertEqual(os.waitstatus_to_exitcode(status), runtime.STOPPED)
 
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -161,6 +247,47 @@ FIRST = "76,288 / 332,500"
 
 
 @unittest.skipUnless(hasattr(os, "forkpty"), "needs a pty")
+class PanelsReachTheRealProcess(KeysReachTheApp):
+    """The overlay stack, the renderer and the loop, on a terminal a person would use.
+
+    The unit tests can prove a panel draws; only a live process proves the key that opens it reaches
+    the dispatcher, the frame asks for the open view, and closing it leaves the board exactly as it
+    was. That last part is the one that bites: a panel that paints over cells the diff then forgets
+    would look fine until the next repaint.
+    """
+
+    def argv(self):
+        return ["--tier", "plain"]
+
+    def test_a_key_opens_a_panel_and_escape_closes_it_cleanly(self):
+        opened = self.press(",")
+        self.assertIn("nerd fonts", opened, "the settings key opened nothing")
+        self.assertTrue(self.running())
+        closed = self.press("\x1b")
+        self.assertIn("CAPACITY", closed, "closing the panel did not restore the board")
+        # A repaint after the close must agree with a board that never opened a panel at all. The
+        # cheapest honest check: the legend is intact and the panel's own words are gone.
+        self.assertNotIn("nerd fonts", closed)
+
+    def test_a_digit_changes_the_preference_it_names(self):
+        opened = self.press(",")
+        self.assertIn("nerd fonts   plain", opened,
+                      "the panel did not open showing the saved preference")
+        after = self.press("1")
+        # Asserted on the repaint rather than on a whole line: a diff emits the cells that changed,
+        # and the only thing that changed is the word. Requiring the full row here would be a test
+        # that fails when the encoder is working correctly.
+        self.assertIn("nerd", after, "the toggle did not reach the panel that shows it")
+        self.assertNotIn("plain", after, "the panel still reads the old preference")
+
+    def test_an_unbound_key_is_not_silently_swallowed_while_a_panel_is_open(self):
+        """A panel answers digits and Escape; anything else has to leave the screen answering."""
+        self.press(",")
+        seen = self.press("v")
+        self.assertTrue(self.running(), "an unknown key inside a panel ended the process")
+        self.assertNotIn("setting", seen.lower())
+
+
 class TheLiveBoardReactsToTheReport(KeysReachTheApp):
     """The process repaints because a fact changed, which no other test in here can show.
 
@@ -179,16 +306,50 @@ class TheLiveBoardReactsToTheReport(KeysReachTheApp):
         storage = tempfile.TemporaryDirectory()
         self.addCleanup(storage.cleanup)
         self.report = Path(storage.name) / "report.json"
+        self.requests = Path(storage.name) / "board-requests.jsonl"
+        # A snapshot that answered nothing is still an answer: absent this file the host source
+        # fails, and every inherited frame would carry an extra "the collector has not run" alarm
+        # that has nothing to do with what those tests are about.
+        self.snapshot = Path(storage.name) / "harness-snapshot.json"
+        self.snapshot.write_text(json.dumps({"services": [], "session": {},
+                                             "service_check": {}}), encoding="utf-8")
         shutil.copy(FIXTURES / "proxy_report_captured.json", self.report)
         super().setUp()
 
     def argv(self):
-        return ["--tier", "nerd", "--live", str(self.report)]
+        # Both host paths are redirected, because a live board has both. Left at their defaults the
+        # child would append to the launcher's real request file -- a test run asking somebody's
+        # host to stop their session -- and read whatever snapshot that launcher happens to be
+        # delivering, which would make this frame depend on the state of a running stack rather than
+        # on a fixture.
+        return ["--tier", "nerd", "--live", str(self.report),
+                "--requests", str(self.requests), "--snapshot-host", str(self.snapshot)]
 
     def revise(self, **counters):
         doc = json.loads(self.report.read_text(encoding="utf-8"))
         doc["counters"][COUNTER].update(counters)
         self.report.write_text(json.dumps(doc), encoding="utf-8")
+
+    def test_the_drain_key_asks_the_host_and_the_cancel_key_withdraws_it(self):
+        """What the drain banner is entitled to say, proved on the wire rather than on screen.
+
+        The row reads "asked", and the only thing that makes that sentence true is a line in the
+        file the collector drains. Pressing the key twice has to produce a withdrawal rather than a
+        second drain, or the host is told to stop by the one keystroke whose job was to un-tell it.
+        """
+        self.press("x")
+        self.wait_idle(1.0)
+        entries = [json.loads(line) for line in
+                   self.requests.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual([row["action"] for row in entries], ["drain"],
+                         "the banner promised a request that was never written")
+        self.assertTrue(all(row["id"] for row in entries),
+                        "an answer cannot be matched back to a request with no id")
+        self.press("x")
+        self.wait_idle(1.0)
+        entries = [json.loads(line) for line in
+                   self.requests.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual([row["action"] for row in entries], ["drain", "cancel_drain"])
 
     def test_a_changed_reservation_reaches_the_screen(self):
         self.assertIn(FIRST, self.plain, "the first poll never reached the frame")
@@ -229,6 +390,33 @@ class TheLiveBoardReactsToTheReport(KeysReachTheApp):
         self.assertNotIn("0 / 0", full, "a missing file was rendered as an empty pool")
         self.assertIn("no report yet", full, "the board went blind quietly")
         self.assertIn("ALARMS  1", full, "the alarm never reached the card")
+
+
+class WhenTheBoardHasNoTerminal(unittest.TestCase):
+    """The other half of the launcher's branch: a board that cannot paint must never return 0.
+
+    ``start.sh`` keeps the stack running on any non-zero status, so the risk on this path is the
+    inverse of the one above -- a launch whose exec handshake lost the TTY would otherwise take the
+    harness down while the operator was still working in it. No pty is involved, so this runs even
+    where the tests above are skipped.
+    """
+
+    def spawn(self, *args):
+        env = dict(os.environ, PYTHONPATH=str(ROOT / "tools"), TERM="xterm-256color")
+        return subprocess.run([sys.executable, "-m", "board", *args], cwd=str(ROOT), env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=90)
+
+    def test_a_pipe_exits_with_the_status_that_means_could_not_run(self):
+        result = self.spawn()
+        self.assertEqual(result.returncode, runtime.COULD_NOT_RUN,
+                         f"stdout was a pipe; the board said: {result.stderr[:200]}")
+        self.assertIn("not a terminal", result.stderr,
+                      "the refusal has to name what the launcher cannot see")
+
+    def test_the_refusal_names_the_way_to_draw_without_a_screen(self):
+        # An operator running this over `ssh host -T` gets one line, and it is the only help they
+        # get.
+        self.assertIn("--snapshot", self.spawn().stderr)
 
 
 if __name__ == "__main__":

@@ -19,9 +19,8 @@ answers the only question the operator actually has: did that register.
 
 The overlay stack is a stack and not a modal flag because drill-downs nest in practice: requests ->
 one request -> its prompt summary. `pop` returns to the level below rather than to the dashboard,
-and
-the escape key at the bottom of the stack does nothing at all rather than quitting, because quitting
-from a terminal is a deliberate act with its own key.
+and the escape key at the bottom of the stack does nothing at all rather than quitting, because
+quitting from a terminal is a deliberate act with its own key.
 """
 
 from __future__ import annotations
@@ -36,8 +35,7 @@ class Overlay:
     """A view that replaces the dashboard until dismissed.
 
     `title` is a ladder like everything else: an overlay opened on a 104-column laptop must lose
-    words
-    before it loses its frame.
+    words before it loses its frame.
     """
 
     name: str
@@ -92,11 +90,17 @@ class Mode:
     escape_key: str | None = None
 
 
+#: The drain banner states what the board did -- asked, on the board's own authority -- rather than
+#: what it hopes the stack will do. The wording used to promise "Stopping harness when all requests
+#: are finished", which the proxy cannot honour: it has no drain concept at all, so pressing `x` set
+#: a banner that asserted an effect nothing could produce. The request now leaves through the host
+#: channel and the answer comes back in the snapshot, and until the day that answer is a real one
+#: the honest sentence on screen is the one that says *asked*.
 MODES: dict[str, Mode] = {
     "drain": Mode("drain",
-                  ("Stopping harness when all requests are finished, press x to cancel",
-                   "Stopping when requests finish, x to cancel",
-                   "stop when idle, x cancels"),
+                  ("Asked the harness to stop when requests finish, press x to cancel",
+                   "Stop when idle requested, x cancels",
+                   "drain requested, x cancels"),
                   suppresses_input=True, escape_key="x"),
 }
 
@@ -158,15 +162,89 @@ class ModeState:
         return False
 
 
+#: How long a first `q` stays armed. Long enough to press it again deliberately, short enough that a
+#: keypress abandoned -- because the operator stood up, or because the terminal lost focus -- cannot
+#: end a hours-long session when they come back and tap a key. The loop owns the clock, so this is a
+#: duration rather than a deadline: nothing repaints merely because it expired.
+QUIT_WINDOW = 5.0
+
+
 @dataclasses.dataclass
 class UIState:
     """The parts of the interface's own state that are not facts about the stack."""
 
     overlays: OverlayStack = dataclasses.field(default_factory=OverlayStack)
     modes: ModeState = dataclasses.field(default_factory=ModeState)
+    #: When a lone `q` armed the quit, on the loop's monotonic clock; None when nothing is armed.
+    #: Held here rather than in the loop because it is interface state -- a mode the operator is in
+    #: -- and because the frame has to be able to show it.
+    quit_armed_at: float | None = None
+    #: The terminal preferences the board is drawing with. Held on the interface state rather than
+    #: read per frame, because a glyph register is not re-probed every repaint and because Settings
+    #: changes it mid-session: the next frame has to use the new one, and the frame has to be able
+    #: to show which one it used.
+    terminal: Any = None
+    #: Why the last preference write failed, or None. Displayed on the row that asked.
+    settings_error: str | None = None
+    #: The request id the board put up for each host action, and why each one failed to leave. Keyed
+    #: by action rather than a single slot, because the actions are asked for from different panels:
+    #: a drain write that failed has no business being shown as the reason a logs request is silent.
+    #: This is the interface's memory of *asking*, which is the only thing that can tell "the host
+    #: has not answered yet" apart from "the host answered no" -- the answers themselves are facts
+    #: and live in the model, where a source put them.
+    asked: dict[str, str] = dataclasses.field(default_factory=dict)
+    request_errors: dict[str, str] = dataclasses.field(default_factory=dict)
+
+    def ask(self, action: str, request_id: str) -> None:
+        """Record that this action was requested, and forget any answer to the previous one."""
+        self.asked[action] = request_id
+        self.request_errors.pop(action, None)
+
+    def asked_id(self, action: str) -> str:
+        return self.asked.get(action, "")
+
+    def request_failed(self, action: str, why: str) -> None:
+        self.request_errors[action] = why
+
+    def request_error(self, action: str) -> str:
+        return self.request_errors.get(action, "")
+
+    @property
+    def quitting(self) -> bool:
+        """Whether the confirm banner should be on screen."""
+        return self.quit_armed_at is not None
+
+    def arm_quit(self, now: float) -> None:
+        self.quit_armed_at = now
+
+    def cancel_quit(self) -> None:
+        self.quit_armed_at = None
+
+    def expire_quit(self, now: float) -> bool:
+        """Drop a stale arm. True when that changed what the screen should say."""
+        if self.quit_armed_at is None or now - self.quit_armed_at < QUIT_WINDOW:
+            return False
+        self.quit_armed_at = None
+        return True
 
 
-def dispatch(state: UIState, action: str, *, shell: Callable[[], Any] | None = None) -> str:
+#: The actions that open a view. Named once, so the dispatcher, the legend and the tests agree on
+#: which keys are supposed to do something.
+#:
+#: ``comfy_restart`` and ``keepawake`` open a panel rather than acting, because the thing they would
+#: do belongs to the host: a module supervisor and ``caffeinate`` are host processes, and this
+#: container has no way to signal either. They are here so the footer never advertises a dead key;
+#: the request channel in the launch collector turns them into the actions they name.
+_OPENABLE = frozenset({"requests", "stack", "events", "alarms", "logs", "help", "settings",
+                       "comfy_restart", "keepawake"})
+
+#: The numbered choice keys a panel may answer. Declared here rather than imported from the app, so
+#: the engine's dispatcher does not learn what a settings row is.
+TOGGLES = frozenset(f"setting_{digit}" for digit in range(1, 10))
+
+
+def dispatch(state: UIState, action: str, *, shell: Callable[[], Any] | None = None,
+             now: float = 0.0, views: dict[str, Any] | None = None) -> str:
     """Apply an action to the interface state. Returns the reach of the change.
 
     Read-only is enforced here rather than at each call site, because a mode that has to be honoured
@@ -176,9 +254,35 @@ def dispatch(state: UIState, action: str, *, shell: Callable[[], Any] | None = N
     callable from the loop that owns the terminal: only that caller knows which screen to hand over
     and which to take back. Routing it through here anyway -- rather than intercepting the key
     before dispatch -- is what keeps the read-only rule above the only place the mode is honoured.
+
+    `now` is the loop's monotonic clock, needed only by the quit confirm's window; a caller without
+    a clock can leave it at zero and the two presses still behave.
+
+    Returns `"quit"` to mean "this program is finished, by request". It is a reach like the others
+    rather than an exception, because a dispatcher that raises through a read-only check is a
+    dispatcher whose cleanup path depends on which handler threw.
     """
     if action == "quit":
-        return "none"
+        # Handled ahead of the read-only rule below, deliberately: `quit` is the way out of the
+        # program, and a mode that suppresses the only key that leaves it is the inescapable mode
+        # this module already refused once (see `_is_escape`). Stopping is not a change to the
+        # stack, which is what read-only exists to prevent -- and the confirmation still stands
+        # between a keypress and the session.
+        #
+        # `q` is the only quit verb, and it asks once. The previous behaviour treated bare Escape
+        # and Ctrl-D as quitting, checked before the keymap so nothing else could see them; harmless
+        # while the board closed a window, and a way to lose a session once it stops the harness.
+        if state.overlays.showing:
+            # Inside a view, `q` leaves the view. The alternative is a key that does nothing while
+            # the operator is trying to get out of exactly this overlay, and an escalation ladder
+            # that starts by swallowing Escape's own job.
+            state.overlays.pop()
+            state.cancel_quit()
+            return "layout"
+        if state.quitting:
+            return "quit"
+        state.arm_quit(now)
+        return "paint"
 
     read_only = state.modes.read_only
     if read_only is not None and not _is_escape(read_only, action):
@@ -191,6 +295,10 @@ def dispatch(state: UIState, action: str, *, shell: Callable[[], Any] | None = N
         # happening, and this repaints once because the operator did something.
         return "paint"
 
+    # Any other keypress answers the question the banner asked, and "no" is the safe reading: an arm
+    # that survived an unrelated action could be completed by accident a minute later.
+    state.cancel_quit()
+
     if action == "drain":
         state.modes.toggle("drain")
         return "layout"                       # the banner row appears or goes away
@@ -199,6 +307,13 @@ def dispatch(state: UIState, action: str, *, shell: Callable[[], Any] | None = N
             state.modes.toggle("drain")
             return "layout"
         return "none"
+    if action == "escape":
+        if state.overlays.showing:
+            state.overlays.pop()
+            return "layout"
+        # At the bottom of the stack, Escape does nothing at all rather than quitting. Quitting from
+        # a terminal is a deliberate act with its own key -- and now its own confirmation.
+        return "none"
     if action == "shell":
         # The board is not on screen while the shell is. The handoff releases the terminal, the
         # child owns it, and coming back is a full repaint whatever the child did to it -- which is
@@ -206,10 +321,18 @@ def dispatch(state: UIState, action: str, *, shell: Callable[[], Any] | None = N
         if shell is not None:
             shell()
         return "layout"
-    if action in {"requests", "stack", "events", "alarms", "logs", "comfy_restart", "keepawake"}:
-        state.overlays.push(Overlay(name=action, title=(action.replace("_", " "),)))
+    if action in _OPENABLE:
+        view = (views or {}).get(action)
+        state.overlays.push(Overlay(name=action,
+                                    title=tuple(view.title) if view is not None
+                                    else (action.replace("_", " "),),
+                                    body=view))
         return "layout"
-    if action == "help":
-        state.overlays.push(Overlay("help", ("keys",)))
-        return "layout"
+    if action in TOGGLES:
+        # A numbered choice belongs to whatever panel is open, and only to that panel: the same
+        # digit pressed on the bare board is an unbound key, not a hidden way to change a setting.
+        top = state.overlays.top
+        if top is not None and top.body is not None and top.body.handle(action, state):
+            return "paint"
+        return "none"
     return "none"

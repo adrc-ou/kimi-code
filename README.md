@@ -217,9 +217,26 @@ neither is set you are asked for that model's key, for this session only. The
 prompt names both variables, so adding either one to `.env` skips it next time —
 the model-scoped name keeps the key to that model, the provider-scoped name
 shares it across every model of that provider. The launcher then snapshots module
-assets and approved project extensions, and starts the segmented stack. Ctrl-C
-stops the containers and registered native module processes. Persistent
+assets and approved project extensions, and starts the segmented stack. Persistent
 workspace data is never removed when a module is unchecked or deleted.
+
+Once the stack is up, the terminal becomes the dashboard rather than a log stream: capacity,
+throughput, in-flight requests, lanes, the container roll-up and alarms, redrawing as the proxy's
+counters move. `q` twice stops the harness and returns you to your shell — the same teardown Ctrl-C
+used to do, now with a confirmation, because the key that leaves the screen also stops your session.
+`?` lists every key, and `,` opens Settings, where the Nerd Font choice is remembered between launches
+(it defaults to off, and the glyph change applies on the next frame). Container output goes to
+`compose.log` under the instance runtime directory instead of to your terminal, and `[l]` on the board
+asks the host for any container's recent log. Kimi's own banner line, which carries the session token,
+is no longer streamed anywhere: the board's footer shows the session URL without it, and
+`docker compose logs kimi-agent` still shows the full line on the host.
+
+An interactive launch is the only one that draws the board: `--non-interactive`, and any launch whose
+stdout is not a terminal, keeps the previous text output, because a dashboard cannot paint into a
+pipe. If the board itself cannot be drawn, the launcher says so and **leaves the stack running** — a
+defect in the interface must never cost you the session you were in. `./shell.sh` and Ctrl-C both
+still work. [docs/dashboard-architecture.md](docs/dashboard-architecture.md) is the design behind all
+of it.
 
 Because the modal is still covering the terminal while that work runs, anything it
 would have printed is spooled to `launch-notes.log` in the instance runtime
@@ -895,7 +912,7 @@ Static and unit tests:
 
 ```bash
 python3 -m unittest discover -s tests -p 'test_*.py'
-python3 -m compileall -q proxy scripts search-adapter dashboard tests tools modules container
+python3 -m compileall -q proxy scripts search-adapter tests tools modules container
 git ls-files '*.sh' -z | xargs -0 -n1 bash -n
 git ls-files '*.sh' -z | xargs -0 shellcheck
 ruff check .

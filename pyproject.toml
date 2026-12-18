@@ -31,8 +31,8 @@ known-first-party = ["local_engine_contract"]
 # draws. F403/F405 is the ambiguity that costs, paid back by coverage that cannot rot.
 # S105 fires on the dashboard's mock session URL: a fixture string whose token is
 # literally "<redacted-in-mockup>", not a credential.
-"dashboard/spec.py" = ["F403", "F405"]
-"dashboard/board.py" = ["S105"]
+"tools/board/spec.py" = ["F403", "F405"]
+"tools/board/cards.py" = ["S105"]
 
 # Serena keeps a pyright language server alive for this project, and pyright answers to
 # `pyrightconfig.json` or this section — never to `.gitignore`, which is why ruff needs nothing

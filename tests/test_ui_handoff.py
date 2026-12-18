@@ -31,7 +31,7 @@ import helpers  # noqa: E402
 
 helpers.add_tools_to_path()
 
-sys.path.insert(0, str(ROOT / "dashboard"))
+sys.path.insert(0, str(ROOT / "tools"))
 
 from ui.shell.handoff import HandoffResult, run_handoff, shell_command  # noqa: E402
 
@@ -202,14 +202,12 @@ class AgainstARealTerminal(unittest.TestCase):
     """Exercises the real `Screen` against a real controlling terminal.
 
     The mocks can assert ordering; only a live descriptor shows that the termios save/restore and
-    the
-    alternate-screen escapes go through without raising, which is the part a handoff can get wrong
-    in
-    ways that only appear on someone else's terminal.
+    the alternate-screen escapes go through without raising, which is the part a handoff can get
+    wrong in ways that only appear on someone else's terminal.
     """
 
     def setUp(self):
-        import app
+        from board import runtime as app
 
         self.app = app
         self.pid, self.fd = pty.fork()
@@ -249,8 +247,8 @@ class AgainstARealTerminal(unittest.TestCase):
         self.assertIn(ALT_OFF, emitted, "no release escape reached the terminal")
         # `__enter__` emits an ALT_ON of its own at position 0, so the reclaim under test is the
         # *last* one. Comparing against the first would assert that the handoff's reclaim preceded
-        # the
-        # handoff's release -- which is trivially true of the setup and says nothing about ordering.
+        # the handoff's release -- which is trivially true of the setup and says nothing about
+        # ordering.
         self.assertIn(ALT_ON, emitted, "no reclaim escape reached the terminal")
         release_at = emitted.index(ALT_OFF)
         reclaim_at = emitted.rindex(ALT_ON)
@@ -275,9 +273,8 @@ class AgainstARealTerminal(unittest.TestCase):
 
         A handoff that reclaims and then paints has genuinely re-entered the alternate screen, so
         `__exit__` releasing once more is correct and asserting otherwise would have locked in a
-        bug:
-        the operator would keep the alternate screen after the program ended. What must never happen
-        is `__exit__` believing it already let go when it has not.
+        bug: the operator would keep the alternate screen after the program ended. What must never
+        happen is `__exit__` believing it already let go when it has not.
         """
         stream = RecordingStream(self.fd)
         screen = self.app.Screen(stream)

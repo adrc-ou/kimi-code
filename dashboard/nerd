@@ -1,7 +1,0 @@
-#!/usr/bin/env bash
-# The dashboard, Nerd Fonts tier: angled corners and icon-marked widgets.
-# Needs a terminal font that carries the private-use glyphs -- Hack Nerd Font Mono is
-# what the mock was approved against. Run ./plain next to it to compare.
-set -euo pipefail
-cd "$(dirname "$0")"
-exec python3 app.py --tier nerd "$@"
