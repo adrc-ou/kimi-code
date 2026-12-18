@@ -67,6 +67,11 @@ HOST_SNAPSHOT = os.environ.get("HARNESS_HOST_SNAPSHOT", "/tmp/agent-state/harnes
 #: container through no channel a port could be opened on.
 HOST_REQUESTS = os.environ.get("HARNESS_HOST_REQUESTS", "/tmp/agent-state/board-requests.jsonl")
 
+#: The loaded proxy probe, or None until the first live board asks for it. Declared here rather than
+#: only inside `_probe` because a module global that a function reads before anything has assigned
+#: it is a NameError on the launcher's only path -- see :func:`_probe`.
+_PROBE = None
+
 #: What the banner says while a lone `q` is waiting for its second press. A ladder like every other
 #: string on the board, because at 80 columns the long rung simply does not fit and a truncated
 #: confirmation is worse than a shorter one -- the operator would be confirming something they
@@ -377,7 +382,7 @@ def resolve_tier(cli_tier=None, store=None):
 
 
 def _probe():
-    """``tools/proxy_stats.py``, loaded by path rather than by name.
+    """``tools/proxy_stats.py``, loaded by path rather than by name, once per process.
 
     The probe is a launcher script, not a package member, and ``tools/`` is not a package either, so
     ``import proxy_stats`` would bind a flat copy alongside whatever the launcher already loaded --
@@ -385,6 +390,12 @@ def _probe():
     other. Loading the file under a name this module owns keeps exactly one definition of which
     fields the board expects and what "the proxy refused" means, which is the whole reason the board
     calls the probe instead of writing its own fetch.
+
+    The single load is the same guarantee one level in: re-running the file per call would hand back
+    a different `collect` each time, so a source built from one and a reader holding another would
+    be two vocabularies in one board again. `_PROBE` below is therefore load-bearing state, and it
+    has to start out defined -- this function once read it before it existed and took the launcher's
+    whole first frame down with a NameError.
     """
     global _PROBE
     if _PROBE is None:

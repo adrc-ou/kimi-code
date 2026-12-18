@@ -311,8 +311,15 @@ class TheLiveBoardReactsToTheReport(KeysReachTheApp):
         # fails, and every inherited frame would carry an extra "the collector has not run" alarm
         # that has nothing to do with what those tests are about.
         self.snapshot = Path(storage.name) / "harness-snapshot.json"
-        self.snapshot.write_text(json.dumps({"services": [], "session": {},
-                                             "service_check": {}}), encoding="utf-8")
+        # One service named, because `--snapshot-host` is otherwise a flag this file passes and
+        # never checks: the earlier bug in this family was a CLI argument that quietly reached
+        # nothing, and a service the fixture invents is the only way to see the host file actually
+        # arrive.
+        self.snapshot.write_text(json.dumps({
+            "services": [{"name": "fixture-container", "state": "running", "health": "healthy"}],
+            "session": {"instance_id": "cafe1234", "agent_lane": "long",
+                        "url": "http://127.0.0.1:5494", "platform": "TestOS/x1"},
+            "service_check": {}}), encoding="utf-8")
         shutil.copy(FIXTURES / "proxy_report_captured.json", self.report)
         super().setUp()
 
@@ -329,6 +336,18 @@ class TheLiveBoardReactsToTheReport(KeysReachTheApp):
         doc = json.loads(self.report.read_text(encoding="utf-8"))
         doc["counters"][COUNTER].update(counters)
         self.report.write_text(json.dumps(doc), encoding="utf-8")
+
+    def test_the_host_snapshot_path_the_launcher_names_is_the_one_that_is_read(self):
+        """`--snapshot-host` and `--requests` have to reach their consumers, not just parse.
+
+        Both exist for this test class and for `start.sh`, and nothing else reads them. A flag that
+        is accepted and ignored is worse than no flag: the launcher would look configured while the
+        board polled a path nobody writes.
+        """
+        seen = self.wait_idle(2.5)
+        self.assertIn("fixture-container", seen,
+                      "--snapshot-host was parsed and then ignored")
+        self.assertIn("TestOS/x1", seen, "the session block did not reach the header")
 
     def test_the_drain_key_asks_the_host_and_the_cancel_key_withdraws_it(self):
         """What the drain banner is entitled to say, proved on the wire rather than on screen.

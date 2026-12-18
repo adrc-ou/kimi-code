@@ -467,8 +467,19 @@ def props_from_model(model, at: float | None = None) -> BoardProps:
         token=(model.session.url if model.session and model.session.url
                else fixtures.token),
         images=model.images,
+        # The session is the whole header's evidence, and it starts as None: leaving the fixtures'
+        # SessionFacts in place meant a live board with no collector printed the mockup's `up 2h
+        # 14m` and `Darwin/x86_64` as if the launcher had reported them. The header already drops
+        # each field it has no value for, so this had to be fixed here rather than there -- the
+        # painters cannot tell a reported figure from a leftover, which is the entire premise of
+        # props.
+        session=model.session,
+        # Empty rather than the fixture's "long": the footer already drops the whole "agent opens
+        # on" row when the lane names nothing, which is the honest reading of a launch whose
+        # launcher has not reported a lane yet -- and the lane is a launcher fact, so it arrives
+        # with the session or not at all.
         agent_lane=(model.session.agent_lane if model.session and model.session.agent_lane
-                    else fixtures.agent_lane),
+                    else ""),
         calm_quiet=fixtures.calm_quiet,
     )
 
@@ -502,7 +513,7 @@ def props_from_fixtures() -> BoardProps:
         # frame and the fact cannot drift apart.
         session=SessionFacts(token="mock", instance_id="mock", workspace="/workspace",
                              agent_lane="long", platform="Darwin/x86_64",
-                             uptime_seconds=8_040.0),
+                             uptime_seconds=8_040.0, keepawake=True),
         # The approved picture, stated in the same fact types the live path fills.
         #
         # One correction is baked in here rather than preserved, because the operator has already
@@ -1476,8 +1487,11 @@ def draw_board(W, H, g, reg=None, draining=False, quiet=False, p=None, cache=Non
     if p.colour_tier:
         bits.append(f"{g['tag']} {p.colour_tier}")
     bits.append(f"{g['bell']} notify {p.notify}")
-    if session is not None and getattr(session, "keepawake", False):
-        bits.append(f"{g['power']} awake on")
+    held = getattr(session, "keepawake", None) if session is not None else None
+    if held is not None:
+        # Reported either way. When nobody has said anything the row is simply absent, which is the
+        # only honest gap left: the keep-awake assertion is a host process the container cannot see.
+        bits.append(f"{g['power']} awake {'on' if held else 'off'}")
     tail = "   ".join(reversed(bits))
     short_tail = (f"{g['pass']} {healthy}/{total}" if total
                   else (bits[-1] if bits else ""))

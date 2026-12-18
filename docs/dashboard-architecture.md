@@ -1113,7 +1113,7 @@ only need a value threaded into the painter, and one needs a figure no endpoint 
 | `d_throughput` latency line | `first token p50 0.4s   p95 6.4s   p99 12.2s` | no source. `/inflight` reports per-request `header_ms` for requests still live, and nothing keeps a history of finished ones, so there is no distribution to take a percentile of. Either the proxy tallies them or the card drops the row |
 | `d_alarms` summary row | `newest 8s ago   oldest 51s   none acknowledged   [m] mute for 30m` | **sourced and wired.** Newest and oldest are now the minimum and maximum of the ages the rows above were drawn with, which reproduces the approved frame character for character because those literals *were* that fixture's own min and max; the acknowledged count arrives as `BoardProps.alarm_acked`, 0 on both paths because no key acknowledges anything yet; and the `[m] mute` hint is gone rather than kept, because nothing binds `m` and the card advertising a dead key is the M18 defect the footer had already been fixed for. Age *text* also moved off `f"{age}s"` onto `units.age`, which is what the raw float on a live board needed |
 | `d_stack` service-check ages | `full tool pass 41m ago   quick 2h 13m ago` | the `service-check.log` the launcher already writes; needs a source, which exists as `service_check` in plan |
-| `d_header`, ticker | `up 2h 14m`, the three event lines | the header's uptime is launcher state, and the events are `model.events`, which the fold appends but the ticker does not yet read |
+| `d_header`, ticker | `up 2h 14m`, the three event lines | the header's uptime is launcher state -- **now absent rather than invented**: `props_from_model` passes `session=model.session`, so with no collector reporting one the header simply has no uptime, no platform and no awake mark. The events are `model.events`, which the fold appends but the ticker does not yet read |
 
 Fixed since this list was first written, and left here so the shape of the fix is reusable: both
 plots (`rate_series`, `token_series`) were fixture arrays that `props_from_model` never overrode, so
@@ -1458,6 +1458,40 @@ machine that runs the stack:
   ten-second snapshot cadence makes a restarted container appear soon enough;
 - whether the 80-line window the collector reads from `compose logs` is enough to catch Kimi's banner
   after a busy startup.
+
+### The bug that reached an operator, and why no test saw it
+
+The first real launch failed with `NameError: name '_PROBE' is not defined`: `_probe()` declared
+`global _PROBE` and read it before any line had ever assigned it. Every test in the suite was green
+because every live test passed `--live FILE`, which takes the other branch of `_live_source` and never
+calls `_probe` at all. The launcher's own path -- the one line of code this whole integration exists to
+run -- was the only untested line in it. `tests/test_board_sources.py::TheLaunchersOwnSourceSelection`
+now covers bare `--live`: that it builds a network source, that the `collect` it holds is the same
+object the probe module exports (a second load would be two vocabularies again, which is why the
+single cached load stayed and gained its initialisation), and that the source's URL is the probe's own
+`DEFAULT_URL`.
+
+Two more live-only lies surfaced in the same pass, both from `props_from_model` starting at
+`props_from_fixtures()` and replacing only the fields it knew about:
+
+- it never set `session`, so a board with no collector printed the approved mockup's `up 2h 14m`,
+  `Darwin/x86_64` and `awake on` as though the launcher had measured them. The header was already
+  written to drop any unreported field, and the painters cannot tell a reported figure from a
+  leftover -- that inability is the entire premise of props -- so the fix had to be in the bridge.
+- it back-filled `agent_lane` from the fixtures, printing "agent opens on long" for a session nobody
+  had designated. The footer already omits that row when the lane names nothing, so this too was one
+  line.
+
+`keepawake` had the mirrored defect in the parser: `bool(payload.get("keepawake", True))` turned
+"unreported" into a confident yes and would have turned a reported `no` into silence as well. It is now
+three-state -- `None`, `False`, `True` -- and the header renders "awake off" for the middle one, so an
+absent row means exactly one thing. The mock picture states `keepawake=True` explicitly now instead of
+relying on the default, which is what keeps its approved frames byte-identical.
+
+The general lesson, applied to `props_from_model` and nowhere else: **a bridge that starts from the
+fixtures has to be enumerated by what it overrides, not by what it remembers to override.** Every field
+it fails to name silently keeps a mock value on a live board, and the goldens cannot see it because on
+the mock path the mock value is correct.
 
 One consequence of silencing the log stream is worth stating because it changes what the operator
 sees: `docker compose up` writes the containers' log stream to stdout and its own orchestration to

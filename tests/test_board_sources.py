@@ -9,8 +9,8 @@ implemented the call" reaches the fold, and whether any of them can take the loo
 
 import json
 import sys
+import tempfile
 import unittest
-from pathlib import Path
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -233,6 +233,66 @@ class HostAnswersAreFactsTheBoardKeeps(unittest.TestCase):
 
         model = self.fold({"actions": [{"id": "1", "action": "logs", "ok": True, "lines": ["up"]}]})
         self.assertNotIn("host-refused", {a.alarm_id for a in live.alarms_for(model)})
+
+
+class TheLaunchersOwnSourceSelection(unittest.TestCase):
+    """`--live` with no argument: the route `start.sh` takes and nothing above ever ran.
+
+    Every other live test in this file hands a source a scripted `collect` or a file, so the
+    composition step -- the one place the board decides *what* to poll in a real launch -- was
+    covered by no test at all. That gap is how the shipped launcher path reached an operator
+    raising `NameError` on its first frame: the file-backed branch was exercised for years and the
+    in-network branch never was.
+    """
+
+    def test_bare_live_builds_a_network_source_from_the_probe(self):
+        from board import runtime
+
+        source = runtime._live_source("")
+        self.assertIsInstance(source, NetworkProxySource)
+        self.assertEqual(source.name, "proxy", "the fold keys on the source name")
+
+    def test_the_probe_its_collect_came_from_is_the_launcher_script(self):
+        # The whole reason for injecting `collect` is one definition of the report shape. A second
+        # copy of the module would satisfy this test's types while disagreeing about field names.
+        from board import runtime
+
+        probe = runtime._probe()
+        expected = (ROOT / "tools" / "proxy_stats.py").resolve()
+        self.assertEqual(Path(probe.__file__).resolve(), expected)
+        self.assertTrue(callable(probe.collect))
+        self.assertTrue(probe.DEFAULT_URL)
+
+    def test_the_source_and_the_probe_point_at_the_same_proxy(self):
+        from board import runtime
+
+        probe = runtime._probe()
+        source = runtime._live_source("")
+        self.assertEqual(source.url, probe.DEFAULT_URL,
+                         "the board polled one proxy while reading another's field list")
+        self.assertIs(source.collect, probe.collect)
+
+    def test_a_named_report_file_selects_the_file_source_instead(self):
+        from board import runtime
+        from ui.source.proxy import ProxySource
+
+        with tempfile.TemporaryDirectory() as directory:
+            report_path = Path(directory) / "report.json"
+            report_path.write_text(json.dumps(report(ok=True)), encoding="utf-8")
+            source = runtime._live_source(str(report_path))
+        self.assertIsInstance(source, ProxySource)
+
+    def test_both_branches_agree_on_the_interval_they_publish(self):
+        # The Poller wakes on the earliest deadline the sources publish. If the two proxy paths
+        # disagreed about cadence, a replayed session would exercise a repaint rhythm nobody runs.
+        from board import runtime
+        from ui.source.proxy import ProxySource
+
+        with tempfile.TemporaryDirectory() as directory:
+            report_path = Path(directory) / "report.json"
+            report_path.write_text(json.dumps(report(ok=True)), encoding="utf-8")
+            file_source = ProxySource(report_path)
+        self.assertEqual(runtime._live_source("").interval, file_source.interval)
 
 
 class TheServiceCheckRowSaysWhatRan(unittest.TestCase):

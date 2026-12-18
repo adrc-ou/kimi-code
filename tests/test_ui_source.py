@@ -567,6 +567,21 @@ class SessionFactsArrive(unittest.TestCase):
         self.assertFalse(reading.ok)
         self.assertIn("docker is not running", reading.error)
 
+    def test_keepawake_distinguishes_no_from_never_asked(self):
+        """`bool(payload.get("keepawake", True))` failed in both directions at once.
+
+        Unreported became a confident "awake on", and a reported `false` became indistinguishable
+        from silence -- so the header could not tell the operator the difference between "the host
+        is not being held awake" and "nobody told this board either way". The keep-awake assertion
+        is a host process the container cannot see, so absence is the state a live board is actually
+        in until the launcher reports otherwise.
+        """
+        from ui.source.session import parse_session
+
+        self.assertIsNone(parse_session({"instance_id": "i"}).keepawake)
+        self.assertIs(parse_session({"keepawake": False}).keepawake, False)
+        self.assertIs(parse_session({"keepawake": True}).keepawake, True)
+
     def test_the_launchers_own_facts_travel_with_the_token(self):
         from ui.source.session import SessionSource, parse_session
 

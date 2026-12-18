@@ -111,12 +111,24 @@ def parse_session(payload: Mapping[str, Any]) -> SessionFacts:
         instance_id=str(payload.get("instance_id", "")),
         workspace=str(payload.get("workspace", "")),
         agent_lane=str(payload.get("agent_lane", "")),
-        keepawake=bool(payload.get("keepawake", True)),
+        keepawake=_keepawake(payload),
         drain=bool(payload.get("drain", False)),
         platform=str(payload.get("platform", "")),
         host_memory=str(payload.get("host_memory", "")),
         host_disk=str(payload.get("host_disk", "")),
     )
+
+
+def _keepawake(payload: Mapping[str, Any]):
+    """Reported yes, reported no, or not said at all -- three values, not two.
+
+    `bool(payload.get("keepawake", True))` was the previous line, and it failed in both
+    directions: an unreported state became a confident "awake on", and a reported `false` would
+    have been indistinguishable from silence.
+    """
+    if "keepawake" not in payload:
+        return None
+    return bool(payload["keepawake"])
 
 
 def fold_session(base, payload: Mapping[str, Any]):

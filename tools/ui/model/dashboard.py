@@ -295,7 +295,11 @@ class SessionFacts:
     #: rather than rebuilt at paint time so the header shows exactly the string the browser opener
     #: used, and a change to how the URL is assembled cannot silently change what is displayed.
     url: str = ""
-    keepawake: bool = True
+    #: Three states, because absence and "no" are different sentences. None means nobody reported it
+    #: -- which is every board whose launcher has not handed the keep-awake state to the collector
+    #: -- and the header says nothing. False is a reported no, and the header says so rather than
+    #: leaving the operator to read a gap as consent.
+    keepawake: bool | None = None
     drain: bool = False
     platform: str = ""
     host_memory: str = ""

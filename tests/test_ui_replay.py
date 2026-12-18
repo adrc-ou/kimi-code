@@ -129,6 +129,44 @@ class TheModelBridgeIsHonest(unittest.TestCase):
         self.assertEqual(props.requests, (),
                          "a placeholder stood in for a fact the report did not carry")
 
+    def test_a_report_with_no_session_invents_no_uptime_platform_or_awake_state(self):
+        """`props_from_model` used to leave the fixtures' `SessionFacts` on the live props.
+
+        The header was already written to drop any field nobody reported, so the lie came from the
+        bridge: a board with no collector at all printed the approved mockup's `up 2h 14m`,
+        `Darwin/x86_64` and `awake on` as if the launcher had measured them this second. The
+        painters cannot tell a reported figure from a leftover -- that inability is the whole
+        point of
+        passing props -- so this had to be pinned at the one place that decides what a live frame is
+        made of.
+        """
+        sys.path.insert(0, str(ROOT / "tools"))
+        from board import cards as board
+        from ui.replay import model_from_report
+
+        props = board.props_from_model(model_from_report(_payload())[0])
+        self.assertIsNone(props.session,
+                          "a live frame inherited the mockup's session, uptime and platform")
+        self.assertNotEqual(props.agent_lane, "long",
+                            "the fixture's lane designation outlived the session it belonged to")
+
+    def test_the_session_a_report_does_name_reaches_the_props(self):
+        import dataclasses
+
+        sys.path.insert(0, str(ROOT / "tools"))
+        from board import cards as board
+        from ui.model.dashboard import SessionFacts
+        from ui.replay import model_from_report
+
+        model = dataclasses.replace(
+            model_from_report(_payload())[0],
+            session=SessionFacts(token="", instance_id="ed", workspace="/w", agent_lane="primary",
+                                 url="http://127.0.0.1:5494", platform="Linux/x86_64"))
+        props = board.props_from_model(model)
+        self.assertEqual(props.agent_lane, "primary")
+        self.assertEqual(props.token, "http://127.0.0.1:5494")
+        self.assertEqual(props.session.platform, "Linux/x86_64")
+
     def test_a_report_with_a_table_paints_that_table_and_no_other(self):
         sys.path.insert(0, str(ROOT / "tools"))
         from board import cards as board
