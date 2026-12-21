@@ -105,9 +105,20 @@ class Gathered:
         return out
 
 
-def run(argv: Sequence[str], timeout: float = 5.0) -> subprocess.CompletedProcess:
-    """Run a host command, capture stdout, and never raise for a nonzero status."""
-    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
+def run(argv: Sequence[str], timeout: float = 5.0,
+        input: str | None = None) -> subprocess.CompletedProcess:
+    """Run a host command, capture stdout, and never raise for a nonzero status.
+
+    `input` is the payload `deliver()` pipes to `cat > file`, and it has to be a parameter of this
+    function rather than an assumption about it: every test injects a runner that takes `**kwargs`,
+    so a keyword accepted by all of them and by nobody in production raises only on a real host, on
+    the one path whose failure means the board never learns what is running.
+
+    Passing `input` alongside `capture_output=True` is what makes the write a write rather than an
+    interactive `exec -T` that waits forever on a terminal nobody is typing into.
+    """
+    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False,
+                          input=input)
 
 
 def compose_services(compose: Callable[[Sequence[str]], subprocess.CompletedProcess]) -> tuple[

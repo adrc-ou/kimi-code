@@ -20,13 +20,16 @@ session, and it is the reason the snapshot is written to the container's tmpfs r
 directory that outlives the launch.
 """
 
+import ast
 import contextlib
+import inspect
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -271,6 +274,76 @@ class TransportIsOneCallAndAtomic(unittest.TestCase):
         self.assertEqual([entry["action"] for entry in out], ["keepawake"])
         self.assertIn(": >", fake.calls[0][-1],
                       "a drain that does not clear replays the action every cycle")
+
+
+class TheDefaultRunnerIsTheOneProductionUses(unittest.TestCase):
+    """Every other test injects a runner of its own, and every one of them takes `**kwargs`.
+
+    A stand-in that forgives any keyword cannot fail on a keyword the real `run()` does not accept,
+    which is exactly how `deliver()` came to pass `input=` to a `run(argv, timeout)` for a whole
+    shipped revision: the defect sat in the seam between two functions of this module, and each half
+    was tested against something more tolerant than the other. These call the module's own default
+    runner with only `subprocess.run` stubbed, so the seam is the thing under test.
+    """
+
+    def test_the_default_runner_accepts_what_this_module_passes_to_a_runner(self):
+        """Structural, because enumerating the keywords here would just restate the bug.
+
+        Reads this file's own `runner(...)` calls and asks the real signature about every keyword it
+        finds, so the next keyword added at a call site is checked against `run` by the next run of
+        this test rather than by the next launch.
+        """
+        tree = ast.parse(Path(snap.__file__).read_text(encoding="utf-8"))
+        passed = {kw.arg for node in ast.walk(tree) if isinstance(node, ast.Call)
+                  if isinstance(node.func, ast.Name) and node.func.id == "runner"
+                  for kw in node.keywords if kw.arg}
+        self.assertTrue(passed, "no runner() call found; this test would be vacuous")
+        accepted = set(inspect.signature(snap.run).parameters)
+        self.assertEqual(passed - accepted, set(),
+                         f"the module passes {sorted(passed - accepted)} to a runner that "
+                         f"`run()` does not accept -- every fake in this file would forgive it")
+
+    def test_delivery_hands_the_snapshot_to_stdin_of_the_real_command(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("subprocess.run") as seen:
+            seen.return_value = completed()
+            target = Path(tmp) / "harness-snapshot.json"
+            ok = snap.deliver(["docker", "compose"], str(target), {"services": []})
+            argv = seen.call_args.args[0]
+            kwargs = seen.call_args.kwargs
+            # Asserted inside the block: after it, the directory is gone and "nothing was written"
+            # would be true of a test whose subject had written the file before deletion.
+            self.assertFalse(target.exists(), "the write ran on this host, not through compose")
+        self.assertTrue(ok, "a successful write was reported as a failure")
+        self.assertEqual(json.loads(kwargs["input"]), {"services": []},
+                         "the payload never reached the command's stdin")
+        self.assertIs(kwargs["text"], True, "a str payload to a byte-mode pipe is a TypeError")
+        self.assertIn(str(target), argv[-1], "the write targeted somewhere other than the path")
+
+    def test_a_read_call_writes_nothing_to_stdin(self):
+        """`drain_requests` asks for output; feeding it stdin would be a second, odd contract.
+
+        Asserted as `None` rather than absent, because `run()` forwards one parameter to
+        `subprocess.run` unconditionally and `input=None` is exactly how the standard library spells
+        "no data" -- the distinction that matters is that no bytes are written, not which of the two
+        spellings the call site happens to use.
+        """
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("subprocess.run") as seen:
+            seen.return_value = completed("{}\n")
+            snap.drain_requests(["docker", "compose"], str(Path(tmp) / "requests.jsonl"))
+        kwargs = seen.call_args.kwargs
+        self.assertIsNone(kwargs.get("input"), "the drain wrote to the command it was reading from")
+
+    def test_a_cycle_with_the_default_runner_delivers(self):
+        """The whole path, because the bug was only visible when nothing was injected."""
+        with mock.patch("subprocess.run") as seen:
+            seen.return_value = completed(
+                '{"Service":"kimi-agent","State":"running","Health":"healthy"}\n')
+            with tempfile.TemporaryDirectory() as tmp:
+                report = snap.cycle(["docker", "compose"], Path(tmp))
+        self.assertIs(report["delivered"], True, "a cycle on the real runner delivered nothing")
+        writes = [c for c in seen.call_args_list if "sh" in " ".join(c.args[0])]
+        self.assertTrue(any("mv -f" in c.args[0][-1] for c in writes),
+                        "no delivery call among the writes")
 
 
 class ActionsAreRefusedNotInvented(unittest.TestCase):
