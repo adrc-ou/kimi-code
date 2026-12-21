@@ -241,7 +241,14 @@ class TransportIsOneCallAndAtomic(unittest.TestCase):
         snap.deliver(["docker", "compose"], "/tmp/x.json", {"a": 1}, runner=fake)
         self.assertEqual(len(fake.calls), 1, "delivery should cost one compose call")
         argv = fake.calls[0]
-        self.assertEqual(argv[:5], ["docker", "compose", "exec", "-T", "kimi-agent"])
+        self.assertEqual(argv[:3], ["docker", "compose", "exec"])
+        self.assertEqual(argv[-4:-1], ["kimi-agent", "sh", "-c"])
+        # `-i` attaches the container's stdin and `-T` stops a TTY being allocated in front of it.
+        # Only `-T` -- which every *reading* exec in the launcher correctly uses -- would leave the
+        # `cat` below reading a stdin nobody connected, writing an empty file, and exiting zero: a
+        # delivery that reports success while delivering nothing.
+        self.assertEqual(argv[3:5], ["-i", "-T"],
+                         f"the exec must attach stdin without a tty; argv was {argv[:6]}")
         script = argv[-1]
         self.assertIn("mv -f", script,
                       "a snapshot written in place is a snapshot read half-written")
@@ -539,11 +546,73 @@ class AWholeCycle(unittest.TestCase):
         payload = snap.cycle(["dc"], Path("/nonexistent"), runner=fake)
         self.assertNotIn("actions", payload)
 
-    def test_a_cycle_reports_a_failed_delivery_without_raising(self):
-        fake = FakeCompose(**{"exec": completed("nope", returncode=1)})
+    def test_a_cycle_reports_why_the_delivery_failed_and_not_just_that_it_did(self):
+        """Three different failures need three different fixes, so the reason is the payload.
+
+        A bare `delivery failed` was the whole complaint while `run()` already held the command's
+        stderr, which meant a host that has Docker -- the only place this can fail at all -- could
+        not be diagnosed from its own log.
+        """
+        fake = FakeCompose(**{"exec": completed(
+            'service "kimi-agent" is not running', returncode=1)})
         complaints = []
-        snap.cycle(["dc"], Path("/nonexistent"), runner=fake, report=complaints.append)
-        self.assertTrue(any("delivery failed" in line for line in complaints), complaints)
+        payload = snap.cycle(["dc"], Path("/nonexistent"), runner=fake, report=complaints.append)
+        self.assertIs(payload["delivered"], False)
+        joined = " | ".join(complaints)
+        self.assertIn("exit 1", joined, "the status the command exited with was thrown away")
+        self.assertIn("is not running", joined, "the command's own words were thrown away")
+        self.assertIn("stale stack facts", joined, "the consequence was never stated")
+
+
+class AFailedDeliverySaysWhy(unittest.TestCase):
+    """`run()` captures the command's output, so the caller has no right to discard it.
+
+    Each case here is a distinct answer the operator can act on, and all four used to print one
+    identical sentence once per cycle forever.
+    """
+
+    def complaints(self, runner) -> str:
+        out: list[str] = []
+        snap.deliver(["dc"], "/x/y.json", {"a": 1}, runner=runner, report=out.append)
+        return " | ".join(out)
+
+    def test_a_nonzero_exit_carries_its_status_and_the_last_line(self):
+        reason = self.complaints(lambda argv, **kw: completed(
+            "no such service: kimi-agent", returncode=17))
+        self.assertIn("exit 17", reason)
+        self.assertIn("no such service", reason)
+
+    def test_a_missing_docker_is_named_as_such(self):
+        def missing(argv, **kwargs):
+            raise FileNotFoundError(2, "No such file or directory", argv[0])
+
+        joined = self.complaints(missing)
+        self.assertIn("not on this PATH", joined)
+        self.assertIn("dc", joined, "the report did not say which command was absent")
+
+    def test_a_timeout_is_not_reported_as_a_refusal(self):
+        """`exec` never returning means the daemon is wedged, not that the container objected."""
+        def hang(argv, **kwargs):
+            raise subprocess.TimeoutExpired(cmd=["dc"], timeout=8.0)
+
+        self.assertIn("timed out", self.complaints(hang))
+
+    def test_a_successful_delivery_says_nothing(self):
+        """The other half: a report that also fires on success is a log nobody reads."""
+        self.assertEqual(self.complaints(lambda argv, **kw: completed()), "")
+
+    def test_trailing_progress_noise_does_not_swallow_the_message(self):
+        """Compose's output ends in blank progress lines, so the last line is not the message."""
+        self.assertIn("service refused", self.complaints(
+            lambda argv, **kw: completed("service refused\n\n   \n", returncode=1)))
+
+    def test_output_that_says_nothing_says_that(self):
+        self.assertIn("wrote nothing", self.complaints(
+            lambda argv, **kw: completed("", returncode=1)))
+
+    def test_the_report_is_bounded(self):
+        reason = self.complaints(lambda argv, **kw: completed("x" * 5000, returncode=1))
+        self.assertLess(len(reason), 400, f"the report was {len(reason)} characters")
 
     def test_a_cycle_that_throws_is_a_complaint_not_a_dead_collector(self):
         def explode(argv, **kwargs):

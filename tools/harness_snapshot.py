@@ -243,24 +243,74 @@ def collect(argv_prefix: Sequence[str], runtime_dir: Path,
     return payload
 
 
+#: How much of a failed command's own output reaches the log. Compose writes a progress stream to
+#: stderr, so "the last line" is usually the useful one, and a cap keeps a panic from filling a file
+#: the operator has to open by hand. The payload never appears here: it travels on stdin, and only
+#: the command line and the container path can come back.
+DIAGNOSTIC_CHARS = 200
+
+
+def _last_line(text: str) -> str:
+    """The last non-empty line of a command's output, whitespace-collapsed and bounded.
+
+    Blank matters because compose's final line is very often an empty progress update, and a message
+    ending in ": " teaches the operator less than no message at all.
+    """
+    for line in reversed((text or "").splitlines()):
+        collapsed = " ".join(line.split())
+        if collapsed:
+            return collapsed[:DIAGNOSTIC_CHARS]
+    return "the command wrote nothing"
+
+
 def deliver(compose_argv: Sequence[str], path: str, payload: dict[str, Any],
-            runner: Runner = run) -> bool:
+            runner: Runner = run,
+            report: Callable[[str], None] = lambda message: None) -> bool:
     """Write the snapshot into the container in one call, atomically, private from creation.
 
     `cat > tmp && mv -f` inside the container is the whole transport: it needs no bind mount, opens
     no port, and the rename is what stops the board reading a half-written file. The tmpfs target
     means it cannot outlive the container, which is correct for a file whose only meaning is *this
-    launch*.
+    launch*. The payload travels on stdin rather than in argv for the same reason it stays out of
+    anything a `ps` can read.
+
+    `report` says *why* a write did not land. Returning a bool and keeping the reason was a real
+    defect: `run()` captures the command's stderr and this function dropped it, so every failure
+    on a host with Docker -- the only place this can fail -- printed one unspecific sentence once
+    per cycle forever. The three ways this fails are genuinely different answers (compose is not on
+    PATH, the exec ran and the container refused it, the exec never came back inside the timeout),
+    and the operator cannot tell them apart without the exit status and the last line written.
     """
     body = json.dumps(payload).encode("utf-8")
     script = (f'umask 077; mkdir -p "$(dirname "{path}")"; '
               f'cat > "{path}.tmp" && mv -f "{path}.tmp" "{path}"')
+    # `-T` allocates no TTY and `-i` attaches the container process's stdin, and both are needed
+    # here: this is the one transport in the launch that carries a body, and `exec -T` without `-i`
+    # leaves `cat` reading a stdin the daemon never connected, which at best writes an empty file
+    # and reports success. Every other `exec -T` in start.sh runs a command that reads nothing, so
+    # nothing else in the stack would have noticed the missing half of the pair.
+    argv = [*compose_argv, "exec", "-i", "-T", "kimi-agent", "sh", "-c", script]
     try:
-        completed = runner([*compose_argv, "exec", "-T", "kimi-agent", "sh", "-c", script],
-                           timeout=8.0, input=body.decode("utf-8"))
-    except (OSError, subprocess.SubprocessError):
+        completed = runner(argv, timeout=8.0, input=body.decode("utf-8"))
+    except FileNotFoundError:
+        # The launcher checked Docker before it started the stack, so this is docker going away
+        # mid-session rather than an unsupported host, and it says which half of the command went.
+        report(f"delivery could not start: {compose_argv[0] if compose_argv else 'docker'} "
+               "is not on this PATH")
         return False
-    return getattr(completed, "returncode", 1) == 0
+    except subprocess.TimeoutExpired:
+        report("delivery timed out after 8s: the exec never came back, so the container is "
+               "running but not answering")
+        return False
+    except (OSError, subprocess.SubprocessError) as exc:
+        report(f"delivery could not run: {type(exc).__name__}: {exc}")
+        return False
+    status = getattr(completed, "returncode", 1)
+    if status == 0:
+        return True
+    noise = getattr(completed, "stderr", "") or getattr(completed, "stdout", "") or ""
+    report(f"the container refused the write (exit {status}): {_last_line(noise)}")
+    return False
 
 
 def drain_requests(compose_argv: Sequence[str], path: str,
@@ -273,6 +323,11 @@ def drain_requests(compose_argv: Sequence[str], path: str,
     -- this is therefore at-most-once, and deliberately in that direction. Losing a keystroke is
     recoverable (the panel says it is waiting, and the operator presses the key again); restarting a
     module supervisor every ten seconds because an action never stopped being pending is not.
+
+    It stays silent about its own failures on purpose, and unlike `deliver()` that is not an
+    oversight: the read and the write cross the same `compose exec`, so a broken exec would
+    otherwise print the same diagnosis twice per cycle forever, and a request that was not picked up
+    is already reported by the panel still waiting for it.
     """
     script = f'cat "{path}" 2>/dev/null; : > "{path}"'
     try:
@@ -359,9 +414,12 @@ def cycle(argv_prefix: Sequence[str], runtime_dir: Path,
                 for entry in drain_requests(argv_prefix, REQUESTS_PATH, runner=runner)]
         if done:
             payload["actions"] = done
-        delivered = deliver(argv_prefix, SNAPSHOT_PATH, payload, runner=runner)
+        delivered = deliver(argv_prefix, SNAPSHOT_PATH, payload, runner=runner, report=report)
         if not delivered:
-            report("snapshot collector: delivery failed; the board will show stale stack facts")
+            # `deliver` has already said *why* on the line above; this says what it costs, which is
+            # the part the operator acts on. Two lines, because the reason and the consequence are
+            # different questions and only one of them has a fix.
+            report("snapshot collector: the board will show stale stack facts until this clears")
         # Carried in the payload rather than only reported, because the launcher wants to know
         # whether its `--once` warm-up landed before it hands the terminal to the board, and an exit
         # code of 0 means "a cycle ran", not "the container received it". Absent on a cycle that

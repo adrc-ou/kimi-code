@@ -1425,7 +1425,8 @@ already real, because reading a container's log needs no handle, only Docker.
    `tests/test_capacity.py::test_no_tools_module_binds_a_sibling_by_its_flat_name` exists to catch — and
    `HostSnapshotSource`, which reads one file. `tools/harness_snapshot.py` is the host half: every ten
    seconds it gathers `compose ps`, the launcher's own service-check verdict ages, and Kimi's ready
-   banner, and delivers the lot with a single `compose exec -T … cat > tmp && mv -f`, atomic inside the
+   banner, and delivers the lot with a single `compose exec -i -T … cat > tmp && mv -f` — `-i`
+   attaches the container's stdin and `-T` keeps a TTY out of front of it — atomic inside the
    container's tmpfs and needing no bind and no port. Outbound, `board/outbound.py` appends one JSON
    line per action to the sibling file the same collector drains at one second. Absence is a value
    throughout: a `compose ps` that fails omits the services block rather than delivering an empty one,
@@ -1637,7 +1638,12 @@ machine that runs the stack:
 - whether a one-second drain of the request file is responsive enough to feel direct, and whether the
   ten-second snapshot cadence makes a restarted container appear soon enough;
 - whether the 80-line window the collector reads from `compose logs` is enough to catch Kimi's banner
-  after a busy startup.
+  after a busy startup;
+- and, still open as of this writing, whether `compose exec -i -T` lands the snapshot on the
+  operator's daemon. The first real launch reached this call and failed it, and the reason is only now
+  reportable: the fix that names the exit status and the command's own last line has to be on the host
+  before the cause can be read off the screen rather than guessed at. Until a launch reports
+  `delivered`, treat every claim in this section about the *contents* of the first frame as unproven.
 
 ### The bug that reached an operator, and why no test saw it
 
@@ -1651,7 +1657,38 @@ object the probe module exports (a second load would be two vocabularies again, 
 single cached load stayed and gained its initialisation), and that the source's URL is the probe's own
 `DEFAULT_URL`.
 
-Two more live-only lies surfaced in the same pass, both from `props_from_model` starting at
+`DEFAULT_URL`.
+
+The same blind spot then caught the collector twice in a row, and the second time it was the
+*reporting* that hid the cause.
+
+**`run()` rejected the one keyword that mattered.** `deliver()` called `runner(..., input=body)` while
+the module's real `run(argv, timeout=5.0)` had no `input` parameter, so every delivery raised
+`TypeError` before a command was ever built. It surfaced as one line repeating on the operator's
+screen once per cycle, and no test saw it because **every** runner in `tests/test_harness_snapshot.py`
+is `def __call__(self, argv, **kwargs)`: a stand-in that forgives any keyword cannot fail on a keyword
+the real function lacks, and each half of the seam was only ever tested against something more
+tolerant than the other. `tests/test_harness_snapshot.py::TheDefaultRunnerIsTheOneProductionUses` now
+calls the module's *own* default runner with only `subprocess.run` stubbed, and one of its tests reads
+the file's `runner(...)` calls out of the AST and checks every keyword against `run`'s real signature
+-- so the next keyword is caught by the suite rather than by the next launch.
+
+**A bool cannot carry a reason, and this one was being thrown away.** With `input` accepted, delivery
+started actually running and started failing for a real reason -- which the collector discarded:
+`run()` captures stderr under `capture_output=True`, `deliver()` reduced the result to
+`returncode == 0`, and the operator got `delivery failed` forever with no cause. Three different
+faults (docker absent from PATH, the exec refused by the daemon, the exec never returning inside 8s)
+printed one identical sentence. `deliver()` now takes the reporter and names the status and the
+command's own last line, and the failure that prompted it is why the flag pair is written down: the
+transport needs `-i` to attach the container's stdin, and `-T` alone -- correct for every *reading*
+exec in the launcher, none of which sends a body -- leaves `cat` reading a stdin nobody connected,
+which at best writes an empty file and exits zero, reporting a success that delivered nothing.
+sends a body -- leaves `cat` reading a stdin nobody connected, which at best writes an empty file and
+exits zero, reporting a success that delivered nothing.
+
+### Two more live-only lies, both from the props bridge
+
+Both came from `props_from_model` starting at
 `props_from_fixtures()` and replacing only the fields it knew about:
 
 - it never set `session`, so a board with no collector printed the approved mockup's `up 2h 14m`,
