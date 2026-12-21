@@ -135,10 +135,9 @@ class TheModelBridgeIsHonest(unittest.TestCase):
         The header was already written to drop any field nobody reported, so the lie came from the
         bridge: a board with no collector at all printed the approved mockup's `up 2h 14m`,
         `Darwin/x86_64` and `awake on` as if the launcher had measured them this second. The
-        painters cannot tell a reported figure from a leftover -- that inability is the whole
-        point of
-        passing props -- so this had to be pinned at the one place that decides what a live frame is
-        made of.
+        painters cannot tell a reported figure from a leftover -- that inability is the whole point
+        of passing props -- so this had to be pinned at the one place that decides what a live frame
+        is made of.
         """
         sys.path.insert(0, str(ROOT / "tools"))
         from board import cards as board
@@ -240,6 +239,9 @@ class AlarmsReachTheCard(unittest.TestCase):
         props = self.props_with(Alarm("pool-almost-gone", "alarm", "332,400 of 332,500",
                                       first_seen=40.0, label="in-flight pool"))
         self.assertEqual(len(props.alarms), 1, "the mock rows came back alongside a real one")
+        # Three fields: label, phrasing ladder, seconds held. A row's third is a number because the
+        # card right-aligns an age and the modal formats one; what the board cannot see is no longer
+        # carried here at all, since a lost input is sight and rides on the model separately.
         label, text, age = props.alarms[0]
         self.assertEqual((label, text[0]), ("in-flight pool", "332,400 of 332,500"))
         self.assertEqual(age, 60.0, "the age is measured against the fold, not stored stale")
@@ -247,17 +249,26 @@ class AlarmsReachTheCard(unittest.TestCase):
     def test_the_worst_condition_is_listed_first(self):
         from ui.model.dashboard import Alarm
 
-        props = self.props_with(Alarm("a", "info", "late but first seen", first_seen=1.0),
-                               Alarm("b", "alarm", "the one to read", first_seen=90.0),
-                               Alarm("c", "warn", "middle", first_seen=2.0))
-        self.assertEqual([row[0] for row in props.alarms], ["b", "c", "a"])
+        props = self.props_with(
+            Alarm("a", "info", "late but first seen", first_seen=1.0, label="first"),
+            Alarm("b", "alarm", "the one to read", first_seen=90.0, label="second"),
+            Alarm("c", "warn", "middle", first_seen=2.0, label="third"))
+        self.assertEqual([row[0] for row in props.alarms], ["second", "third", "first"])
 
     def test_an_alarm_with_no_label_shows_words_not_a_key(self):
+        """Hyphen-to-space was not the fix this replaced.
+
+        `policy-drift` rendering as `policy drift` still put a lookup-table key on the screen and
+        asked the operator to infer a symptom from it -- which is how `source host` got read as
+        though it were an English phrase. An unlabelled alarm is a bug in the rule, and the card now
+        says so in ordinary words rather than guessing at the identifier.
+        """
+        from board import cards as board
         from ui.model.dashboard import Alarm
 
         props = self.props_with(Alarm("policy-drift", "alarm", "detail", first_seen=1.0))
-        self.assertEqual(props.alarms[0][0], "policy drift")
-        self.assertNotIn("policy-drift", props.alarms[0][0])
+        self.assertNotIn("policy", props.alarms[0][0])
+        self.assertEqual(props.alarms[0][0], board.UNNAMED_CONDITION)
 
     def test_no_alarms_leaves_the_card_calm_rather_than_empty(self):
         from ui.model.dashboard import Alarm

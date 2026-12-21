@@ -36,6 +36,7 @@ if _TOOLS not in sys.path:
 # Colour and character truth lives in ui.chroma and ui.glyph, and the canvas primitive in
 # ui.grid.canvas. Names are imported explicitly rather than by star, so a reader can tell which
 # layer a figure comes from (M2, M11).
+from board import sight  # noqa: E402
 from ui import units  # noqa: E402
 from ui.app.overlay import MODES  # noqa: E402
 from ui.app.registry import CardDef, build  # noqa: E402
@@ -66,7 +67,7 @@ from ui.glyph.width import run_width  # noqa: E402
 from ui.grid import region  # noqa: E402
 from ui.grid.canvas import Canvas  # noqa: E402
 from ui.model.dashboard import EvictionFacts, PoolFacts, SessionFacts  # noqa: E402
-from ui.shell.keymap import legend_rows  # noqa: E402
+from ui.shell.keymap import key_for, legend_rows  # noqa: E402
 from ui.widget.calm import CALM, calm_frame  # noqa: E402
 from ui.widget import overlay  # noqa: E402
 from ui.widget.chart import area_chart  # noqa: E402
@@ -134,16 +135,22 @@ SERIES_POINTS = 240
 RATE_SERIES = history(240, 150, 96, .18, 1.1, spike=(.72, 150))
 TOK_SERIES = history(240, 36, 18, .16, 2.6, spike=(.45, 26), floorv=6)
 REQUESTS = [
-    ("long", "9f0c", "streaming", "3.2s", "118.2k/196.6k", .60, "31.2/s", GRN),
-    ("long", "a17d", "queued", "41.0s", "no permit", .00, "—", AMB),
-    ("sub", "41a2", "streaming", "12.4s", "54.9k/55.8k", .98, "24.1/s", RED),
-    ("sub", "b3e0", "streaming", "9.8s", "31.0k/55.8k", .56, "28.7/s", GRN),
-    ("sub", "c9f1", "retrying", "2.1s", "22.4k/55.8k", .40, "503 1/3", ORG),
-    ("sub", "d28f", "streaming", "6.7s", "18.9k/55.8k", .34, "26.4/s", GRN),
-    ("sub", "e6b3", "streaming", "4.4s", "40.2k/55.8k", .72, "19.8/s", GRN),
-    ("sub", "f0a7", "admitted", "0.6s", "9.1k/55.8k", .16, "warming", ACC),
-    ("long", "0c19", "queued", "12.8s", "no permit", .00, "\u2014", AMB),
+    # The elapsed column is formatted text, so it is written the way `units.duration` writes it on a
+    # live board. These used to read `3.2s` and `0.6s` -- a resolution the live path never produces
+    # -- which meant the approved picture demonstrated a format no operator would ever see beside
+    # real requests, and the column it demonstrated it in is the one the table is sorted by.
+    ("long", "9f0c", "streaming", "3s", "118.2k/196.6k", .60, "31.2/s", GRN),
+    ("long", "a17d", "queued", "41s", "no permit", .00, "—", AMB),
+    ("sub", "41a2", "streaming", "12s", "54.9k/55.8k", .98, "24.1/s", RED),
+    ("sub", "b3e0", "streaming", "10s", "31.0k/55.8k", .56, "28.7/s", GRN),
+    ("sub", "c9f1", "retrying", "2s", "22.4k/55.8k", .40, "503 1/3", ORG),
+    ("sub", "d28f", "streaming", "7s", "18.9k/55.8k", .34, "26.4/s", GRN),
+    ("sub", "e6b3", "streaming", "4s", "40.2k/55.8k", .72, "19.8/s", GRN),
+    ("sub", "f0a7", "admitted", "<1s", "9.1k/55.8k", .16, "warming", ACC),
+    ("long", "0c19", "queued", "13s", "no permit", .00, "\u2014", AMB),
 ]
+#: (label, phrasing ladder, seconds held). The mock rows and `alarm_rows` must be the same shape, or
+#: the card has two input types and only ever gets handed one of them in a test.
 ALARMS_NOW = [
     ("rate window", ("178k/180k   queueing shortly", "178k/180k   queueing",
                      "178k/180k"), 14),
@@ -278,6 +285,9 @@ class BoardProps:
     #: moment a mute is bound, this is the figure it moves and the row follows without another edit
     #: here.
     alarm_acked: int = 0
+    #: The board's own sight, one `SourceSight` per source it polls. Carried because the
+    #: widgets, not the alarms list, are what has to say "this figure has no live input".
+    sight: tuple = ()
 
 
 
@@ -358,19 +368,34 @@ def row_colour(row, fill: float) -> str:
 ALARMS_BY_SEVERITY = {"alarm": 0, "warn": 1, "info": 2}
 
 
+#: Shown when a rule forgets its label. Deliberately not `alarm_id.replace("-", " ")`, which is what
+#: this used to be: that printed `source host` on the card, i.e. a key from a lookup table wearing a
+#: space instead of a hyphen, and the operator was left to guess which component had failed. A
+#: missing label is a bug in the rule, and the sentence below is the least wrong thing to show while
+#: it is one.
+UNNAMED_CONDITION = "unresolved condition"
+
+
 def alarm_rows(model, at: float | None = None) -> tuple:
     """The ALARMS card's rows, in the shape `d_alarms` already draws.
 
-    A live alarm carries one sentence, not the three abbreviations the mockup's rows hold, so every
-    width gets the same text and the card's own clipping does the rest. That is a real loss on a
-    narrow terminal -- "226,410 of 332,500 in flight" truncates to something that still has a comma
-    in it -- and restoring the short phrasing means the rules carrying a second string each, which
-    is worth doing before the card is ever read at 80 columns.
+    A live alarm now carries a short form beside its full sentence, which is what lets the card fall
+    back to it at 80 columns instead of truncating "no counter on this board is coming from the
+    proxy any more" mid-word. A rule that has no short form still degrades to clipping, and every
+    rule in the table has one.
     """
     instant = time.monotonic() if at is None else at
     ordered = sorted(model.alarms, key=lambda item: (ALARMS_BY_SEVERITY.get(item.severity, 3),
                                                      item.first_seen))
-    return tuple((row.label or row.alarm_id.replace("-", " "), (row.text,) * 3,
+    # The phrasing ladder is widest first, which is what `longest` reads, and the rule's own short
+    # form is the last rung -- a live alarm used to carry one sentence repeated three times, so the
+    # narrowest card had nothing shorter to fall back to and clipped the evidence mid-word.
+    #
+    # Three fields, and a row's third is seconds rather than a sentence because the card
+    # right-aligns an age and the modal formats one. What the board cannot see is no longer carried
+    # here at all: it is sight, and `board.sight` renders it from the model's own records.
+    return tuple((row.label or UNNAMED_CONDITION,
+                  tuple(dict.fromkeys(filter(None, (row.text, row.short)))) or (row.text,),
                   max(0.0, instant - row.first_seen)) for row in ordered)
 
 
@@ -458,6 +483,7 @@ def props_from_model(model, at: float | None = None) -> BoardProps:
         requests=request_rows(model, at=at),
         alarms=alarm_rows(model, at=at),
         alarm_acked=sum(1 for a in model.alarms if a.acknowledged),
+        sight=model.sight,
         # Only the services some source actually named. A board polling just the proxy shows the
         # policy and any engine, not the six containers Compose would report -- so the list shrinks
         # to what is known rather than back-filling the mockup's roster.
@@ -748,10 +774,33 @@ def _capacity_notes(p):
     return [first, second]
 
 
+def _sight_marker(p, card_id: str) -> str:
+    """The suffix a card's title carries when one of its inputs has gone quiet, or an empty string.
+
+    A marker rather than a sentence, for two reasons. The same lost source feeds four cards, so a
+    sentence would print "no live figures" four times on one screen and read like a fault in the
+    renderer; and a sentence costs a row, which for a chart card is a row off the plot. The marker
+    is the fact that this card's numbers have no live input, and the words that explain it live
+    once, on the ALARMS card and in its modal.
+
+    Which of a card's inputs the mark names is `board.sight`'s decision, not this one's: the ALARMS
+    row and the modal rank the same records, and a card that kept its own ordering would be a third
+    answer to one question, disagreeing with the other two whenever two inputs went bad at once.
+
+    The accent and the border never move for this. A widget that changes colour with its own content
+    is a widget you have to look for instead of one you can glance at, and the whole point of the
+    title strip is that it is the same place on every card.
+    """
+    marker = sight.card_marker(p, card_id)
+    return f"  ·  {marker}" if marker else ""
+
+
 def d_capacity(cv, x, y, w, h, g, p):
     frac, RATE_SERIES, TIME_MARKS, CHART_RESERVE = (
         p.capacity_frac, p.rate_series, p.time_marks, p.chart_reserve)
-    ix, iy, iw, ih = card(cv, x, y, w, h, g, title=f"{g['gauge']} CAPACITY", accent=ACC)
+    ix, iy, iw, ih = card(cv, x, y, w, h, g,
+                          title=f"{g['gauge']} CAPACITY{_sight_marker(p, 'capacity')}",
+                          accent=ACC)
     last = y + h - 2
     pct = f"{frac * 100:.1f}%"
     # the percentage is this card's headline, so it gets the same treatment as the
@@ -876,14 +925,16 @@ def d_throughput(cv, x, y, w, h, g, p):
     TOK_SERIES, TIME_MARKS, CHART_RESERVE = (
         p.token_series, p.time_marks, p.chart_reserve)
     ev = p.images
-    ix, iy, iw, ih = card(cv, x, y, w, h, g, title=f"{g['chart']} THROUGHPUT", accent=CYA)
+    ix, iy, iw, ih = card(cv, x, y, w, h, g,
+                          title=f"{g['chart']} THROUGHPUT{_sight_marker(p, 'throughput')}",
+                          accent=CYA)
     last = y + h - 2
     # Four lines, not five: every note row is a row taken from the plot, and a
     # figure that only ever reads zero (stalls, timeouts) belongs in ALARMS.
     # one row per fact group, and every row divides the card into equal columns:
     # left-aligned pairs left the whole right-hand third of the widget empty
     notes = [c for c in (
-        [["busy 18m 04s of 2h 14m", "busy 18m 04s"],
+        [["busy 18m4s of 2h14m", "busy 18m4s"],
          ["82% of the window idle", "82% idle"]],
         [[f"images {ev.evicted} evicted", f"{ev.evicted} evicted"],
          [f"{_megabytes(ev.bytes_freed)} MB freed", f"{_megabytes(ev.bytes_freed)} MB"],
@@ -1019,8 +1070,8 @@ def d_requests(cv, x, y, w, h, g, p):
     REQUESTS, BAR_MODE, BAR_COLS = p.requests, p.bar_mode, p.bar_cols
     total = len(REQUESTS)
     ix, iy, iw, ih = card(cv, x, y, w, h, g,
-                          title=f"{g['req']} IN FLIGHT" +
-                          (f" {total}" if total > 4 else ""), accent=AMB)
+                          title=f"{g['req']} IN FLIGHT" + (f" {total}" if total > 4 else "")
+                          + _sight_marker(p, "requests"), accent=AMB)
     last = y + h - 3
     # rank = keep priority; the lowest is sacrificed first. A number you cannot
     # attribute to a request is useless, so identity outranks prose and width.
@@ -1097,7 +1148,8 @@ def d_requests(cv, x, y, w, h, g, p):
 
 def d_lanes(cv, x, y, w, h, g, p):
     LANES = p.lanes
-    ix, iy, iw, ih = card(cv, x, y, w, h, g, title=f"{g['lanes']} LANES", accent=VIO)
+    ix, iy, iw, ih = card(cv, x, y, w, h, g,
+                          title=f"{g['lanes']} LANES{_sight_marker(p, 'lanes')}", accent=VIO)
     last = y + h - 2
     wide = iw >= 42
     pool = p.pool
@@ -1187,8 +1239,35 @@ def d_lanes(cv, x, y, w, h, g, p):
     cv.pop()
 
 
+def _alarm_sight_line(p, g, iw, iy, last, items):
+    """The degraded-input row this card can afford, and "" when it cannot afford one.
+
+    The section is the board talking about itself, so it gives way before it is drawn at all. The
+    rows it must never take are the alarm rows themselves -- the evidence an operator acts on -- and
+    the calm mark's art on a card tall enough to paint it. What it may take: the footer under a list
+    of alarms, which repeats ages already on the rows; and a card too short for the mark anyway,
+    where the mark is a single line either way and the section costs nothing.
+    """
+    line = sight.card_line(p, iw)
+    if not line:
+        return ""
+    avail = last - iy + 1
+    if items:
+        want = len(items) + 1
+    else:
+        art = _calm_fit(p.calm_art, g, iw, p)[3] or 1
+        want = art if art <= avail - 1 else 1
+    return "" if avail - 1 < want else line
+
+
 def d_alarms(cv, x, y, w, h, g, p, *, alarms=None):
-    """The problems card. An empty list holds its space and marks it, below."""
+    """The problems card. An empty list holds its space and marks it, below.
+
+    A lost input is not an alarm. The count in the title and the red of the border belong to the
+    operator's workload alone, so `ALARMS none` beside a dead proxy means what it says; what the
+    board cannot see is said in its own row at the bottom of the card, in the same faint ink every
+    other caveat on this board uses, and in full in the modal this card's key opens.
+    """
     art, ALARMS_NOW = p.calm_art, p.alarms
     items = list(ALARMS_NOW if alarms is None else alarms)
     # The accent and the title mark are the card's address: a widget that changes
@@ -1202,12 +1281,34 @@ def d_alarms(cv, x, y, w, h, g, p, *, alarms=None):
     # card() pushed an inner bound; this widget opened it, so this widget closes it --
     # in a finally, because the calm path and the list path used to each think the other
     # was responsible, and a leaked bound clips every card drawn after it.
+    extra = _alarm_sight_line(p, g, iw, iy, last, items)
     try:
+        body = last - (1 if extra else 0)
         if not items:
-            return calm_mark(cv, ix, iy, iw, last, art, g, p)
-        return alarms_list(cv, ix, iy, iw, last, g, items, p.alarm_acked)
+            used = calm_mark(cv, ix, iy, iw, body, art, g, p)
+        else:
+            used = alarms_list(cv, ix, iy, iw, body, g, items, p.alarm_acked)
+        if extra:
+            cv.fit(ix, last, extra, fg=FAINT)
+        return {**used, "sight": 1 if extra else 0}
     finally:
         cv.pop()
+
+
+def _calm_fit(art, g, iw, p):
+    """What the calm mark would draw at this width, and how much room drawing it wants.
+
+    Stated apart from the painting because the card has to know that height *before* it decides
+    whether a footer about the board's own inputs fits above it. The height is 0 when the width is
+    too narrow for the art at all, which is the mark's own signal to fall back to a single line.
+    """
+    rows = calm_frame(art, g)
+    spec = CALM[art]
+    cap = longest(max(8, iw), spec["caption"], "all clear")
+    foot = longest(max(8, iw), f"quiet for {p.calm_quiet}   next sweep in 6m",
+                   f"quiet for {p.calm_quiet}", "no alarms")
+    need = len(rows) + 1 + bool(cap) + bool(foot)
+    return rows, cap, foot, (0 if iw < max(run_width(r) for r in rows) + 2 else need)
 
 
 def calm_mark(cv, ix, iy, iw, last, art, g, p):
@@ -1217,18 +1318,13 @@ def calm_mark(cv, ix, iy, iw, last, art, g, p):
     shifts the board sideways; the mark is centred in the space the list would have
     used, with how long things have been quiet under it.
     """
-    CALM_INK, CALM_QUIET = p.calm_ink, p.calm_quiet
-    rows = calm_frame(art, g)
-    spec = CALM[art]
-    cap = longest(max(8, iw), spec["caption"], "all clear")
-    foot = longest(max(8, iw), f"quiet for {CALM_QUIET}   next sweep in 6m",
-                   f"quiet for {CALM_QUIET}", "no alarms")
-    need = len(rows) + 1 + bool(cap) + bool(foot)
-    if last - iy + 1 < need or iw < max(run_width(r) for r in rows) + 2:
+    CALM_INK = p.calm_ink
+    rows, cap, foot, want = _calm_fit(art, g, iw, p)
+    if want == 0 or last - iy + 1 < want:
         cv.fit(ix, iy, longest(iw, "no alarms this session", "no alarms", "clear"),
                fg=FAINT)
         return dict(rows=0, calm="line")
-    top = iy + (last - iy + 1 - need) // 2
+    top = iy + (last - iy + 1 - want) // 2
     for k, r in enumerate(rows):
         cv.text(ix + (iw - run_width(r)) // 2, top + k, r, fg=mix(CALM_INK, TXT, .42))
     yy = top + len(rows)
@@ -1244,10 +1340,10 @@ def alarms_list(cv, ix, iy, iw, last, g, items, acked=0):
     bar_w = 8        # four stacked tracks of twelve become one block; eight still
                      # ranks the ages and leaves the wording room to breathe
     avail = max(0, last - iy + 1)
-    label_w = max(run_width(a) for a, _b, _age in items)
-    ages = [units.age(a) for _n, _o, a in items]
+    label_w = max(run_width(row[0]) for row in items)
+    ages = [units.duration(row[2]) for row in items]
     age_w = max(run_width(a) for a in ages)
-    detail_min = min(run_width(o[-1]) for _n, o, _a in items)
+    detail_min = min(run_width(row[1][-1]) for row in items)
     # What an alarm row must say, in order: which condition, the numbers behind it,
     # how long it has been true. The bar is a second rendering of the age, so it is
     # the first thing a narrow card gives up -- dropping the evidence instead left
@@ -1315,14 +1411,14 @@ def alarms_list(cv, ix, iy, iw, last, g, items, acked=0):
         # and `51s` are the minimum and maximum of its own four ages, so deriving them reproduces
         # that frame character for character and stops a live board from printing fixture ages
         # underneath today's alarms. The `[m] mute` hint that used to share the row below is gone:
-        # nothing binds
-        # `m`, and the card advertising a key with no handler behind it is the defect M18 names.
+        # nothing binds `m`, and the card advertising a key with no handler behind it is the defect
+        # M18 names.
         #
         # Each column still needs a rung short enough to survive the narrowest card it can be given:
         # `cells` clips what it is handed, so a column with a single option is a column that prints
         # `[a] de…` at 83 columns, and the key alone is a complete answer.
-        youngest = units.age(min(row[2] for row in items))
-        eldest = units.age(max(row[2] for row in items))
+        youngest = units.duration(min(row[2] for row in items))
+        eldest = units.duration(max(row[2] for row in items))
         for line in ([[f"newest {youngest} ago", f"{youngest} ago"],
                      [f"oldest {eldest}", eldest],
                      [f"{acked} acknowledged" if acked else "none acknowledged",
@@ -1338,13 +1434,25 @@ def alarms_list(cv, ix, iy, iw, last, g, items, acked=0):
 
 
 def d_stack(cv, x, y, w, h, g, p):
-    ix, iy, iw, ih = card(cv, x, y, w, h, g, title=f"{g['stack']} STACK", accent=GRN)
+    ix, iy, iw, ih = card(cv, x, y, w, h, g,
+                          title=f"{g['stack']} STACK{_sight_marker(p, 'stack')}", accent=GRN)
     # (name, healthy, age-for-the-stale-tint) per service, from the model. This card used to carry
     # its own list and pass `True` for every entry, which in live mode meant it promised six
     # healthy containers whatever the stack was doing -- the one place on the board where a row
     # could not be traced to a source.
     services = list(p.services)
     names = [s[0] for s in services]
+    if not names:
+        # An empty card is not the same statement as a card that says it has nothing. The mock
+        # picture always had six containers, so this path drew a titled box with nothing in it, and
+        # on a live board inside the collector's grace window that is what an operator sees: a
+        # widget shaped exactly like the others, reporting nothing, with no line explaining that
+        # nothing has been reported yet. The alarms row for this condition is deliberately late
+        # (grace), so this is the only place the gap can be named.
+        cv.fit(ix, iy, longest(iw, "no container status reported yet",
+                               "no status reported yet", "nothing reported"), fg=FAINT)
+        cv.pop()
+        return dict(rows=0)
     healthy = {s[0]: s[1] for s in services}
     stale_at = {s[0]: (s[2] if len(s) > 2 else 0.0) for s in services}
     failing = sum(1 for s in services if not s[1])
@@ -1441,25 +1549,27 @@ def _check_age(p, mode: str) -> str:
     value = p.stats.get(key) if p.stats else None
     if value is None:
         return ""
-    minutes = int(float(value) // 60)
-    hours, minutes = divmod(minutes, 60)
-    span = f"{hours}h {minutes:02d}m" if hours else f"{minutes}m"
+    # `units.duration`, not a fourth spelling of the same ladder. This one used to print `41m` and
+    # `2h 13m` -- seconds dropped under an hour, a space inside the hours rung -- while the alarms
+    # card beside it printed `41m0s` and `2h7m` for the same kind of interval.
     # Four rungs, in the order the approved picture offered them: the named verdict, the same
     # without "tool", the age with "ago", and the bare age. A row that can only afford the last is
     # still saying which check and how long ago, which is the whole content of the line.
+    span = units.duration(float(value))
     return (f"{mode} tool pass {span} ago", f"{mode} pass {span} ago",
             f"{mode} {span} ago", f"{mode} {span}")
 
 
-def format_uptime(seconds: float) -> str:
-    """An elapsed span as the header shows it: ``2h 14m``, or ``41m`` under an hour.
+def _overlay_foot(view) -> str:
+    """What the modal's own last row says about leaving it.
 
-    Owned here rather than at each call site because the header and the busy-window line on the
-    throughput card must not round the same interval differently.
+    Generated from the keymap rather than written by the view, because both ways out are facts about
+    the binding table: Escape always closes, and the key that opened this modal closes it too. A
+    view that hardcoded its own hint would be one rename away from telling the operator to press a
+    key that now does something else.
     """
-    minutes = int(seconds // 60)
-    hours, minutes = divmod(minutes, 60)
-    return f"{hours}h {minutes:02d}m" if hours else f"{minutes}m"
+    key = key_for(view.name)
+    return f"esc or {key} to close" if key else "esc to close"
 
 
 def draw_board(W, H, g, reg=None, draining=False, quiet=False, p=None, cache=None,
@@ -1498,7 +1608,7 @@ def draw_board(W, H, g, reg=None, draining=False, quiet=False, p=None, cache=Non
     meta_bits = []
     up = getattr(session, "uptime_seconds", None) if session is not None else None
     if up is not None:
-        meta_bits.append(f"{g['clock']} up {format_uptime(up)}")
+        meta_bits.append(f"{g['clock']} up {units.duration(up)}")
     platform = getattr(session, "platform", "") if session is not None else ""
     if platform:
         meta_bits.append(f"{g['server']} {platform}")
@@ -1551,6 +1661,7 @@ def draw_board(W, H, g, reg=None, draining=False, quiet=False, p=None, cache=Non
         cache.note_rect(key, x, y, w, h)
         cache.paint_card(cv, key, x, y, w, h,
                          lambda n=name, a=(x, y, w, h): DRAW[n](cv, *a, g, p))
+
     if m["ticker"]:
         ty = H - m["footer"] - m["ticker"]
         cv.push(0, ty, W, 1)
@@ -1638,16 +1749,19 @@ def draw_board(W, H, g, reg=None, draining=False, quiet=False, p=None, cache=Non
             cv.right(W - 1, fy + 1, tok, fg=THEME.ink["token"])
     cv.pop()
     if view is not None:
-        # Painted last, and clipped to the region the cards had. The header, the drain banner, the
-        # ticker and the legend all stay readable under a panel, because the legend is how the
-        # operator finds the key that leaves it -- and a view that hid it would be a modal with no
-        # exit in sight. Nothing here displaces a card: the cards are already in the grid and the
-        # panel draws over them, which is what keeps a drill-down from being a layout change wearing
-        # a costume.
-        px, py, pw, ph = overlay.region(m, rects)
-        overlay.panel(cv, px, py, pw, ph, g, title=overlay.title_for(view.title, pw),
-                      rows=view.rows(p, model, state), accent=view.accent,
-                      foot="esc to close")
+        # Painted last, over the whole interior: the modal covers the widgets, because a detail view
+        # that left its own card visible beside it read as a rendering fault rather than a feature.
+        # The header and the legend survive it -- the legend is how the operator finds the key that
+        # leaves, so covering it would make the modal inescapable -- and nothing is displaced: the
+        # cards are already in the grid and the modal draws over them, which is what keeps a
+        # drill-down from being a layout change wearing a costume.
+        px, py, pw, ph = overlay.interior(m, W, H)
+        mark = g[getattr(view, "mark", "info")]
+        overlay.panel(cv, px, py, pw, ph, g,
+                      title=f"{mark} {overlay.title_for(view.title, pw)}",
+                      rows=view.rows(p, model, state, width=pw - 4),
+                      accent=view.accent,
+                      foot=_overlay_foot(view))
     return cv
 
 

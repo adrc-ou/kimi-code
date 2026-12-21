@@ -49,38 +49,42 @@ def _trim(number: float, places: int) -> str:
 
 
 def duration(seconds: float | None) -> str:
-    """Elapsed time, in the resolution a reader needs at that magnitude.
+    """Elapsed time, at the one resolution ladder this TUI uses for it.
 
-    Sub-minute figures keep a tenth because the board's own poll is one second and a table of
-    `0s` rows would say nothing about which request is old. Past a minute the tenth is noise, and
-    past an hour the minutes are.
+    `<1s` → `5s` → `47s` → `59s` → `1m0s` → `59m59s` → `1h0m` → `23h59m` → `1d4h`. A unit is
+    always present, so nothing on screen is a bare number, and precision is dropped as the span
+    grows:
+    seconds within a minute, minutes within a day, nothing beyond. This is the only place that
+    ladder is written down. There were three formatters here when this was fixed -- `duration`, an
+    `age` that differed only by suppressing the tenth, and the header's `format_uptime`, which
+    dropped seconds altogether -- so the same interval could read `2h 14m`, `2h14m` and `8040s` in
+    three places on one screen, and a raw `time.monotonic()` difference reached the terminal as
+    `270.2703822040057` twice over.
+
+    **For elapsed time only.** A sub-second *measurement* -- time to first token, queue admission
+    latency -- is a different kind of quantity, and under this ladder 0.4 seconds reads `0s`, which
+    destroys the point of showing it. Those figures need their own formatter; do not route them
+    here.
+
+    **No figure on this ladder is ever a bare number, and no elapsed row ever reads `0s`.** Both
+    were defects: the first printed `270.2703822040057`, the second makes a request younger than a
+    second look stalled.
     """
     if seconds is None:
         return BLANK
     whole = max(0.0, float(seconds))
-    if whole < 60.0:
-        return f"{whole:.1f}s"
-    if whole < 3600.0:
-        return f"{int(whole // 60)}m{int(whole % 60):02d}s"
-    return f"{int(whole // 3600)}h{int(whole % 3600 // 60):02d}m"
-
-
-def age(seconds: float | None) -> str:
-    """How long a condition has been true, at the resolution an alarm row can spend.
-
-    `duration` keeps a tenth below a minute because a request table has to tell 0.4s from 3.9s; an
-    alarm that has held for fourteen seconds gains nothing from the tenth, and the row has about
-    five columns for the whole figure. Past a minute the two agree, so this hands over. Formatting
-    the figure here rather than at the call site is the point: `f"{seconds}s"` on a live board
-    printed `4.839706295999349s`, because a real elapsed time is a float and the mock picture's were
-    integers.
-    """
-    if seconds is None:
-        return BLANK
-    whole = max(0.0, float(seconds))
+    if whole < 1.0:
+        # Not `0s`. A request in its own first second is the commonest row on a busy board, and `0s`
+        # reads as a stall -- the one false signal worth spending three characters to avoid. `<1s`
+        # is the same resolution as every other rung on this ladder and states the truth it knows.
+        return "<1s"
     if whole < 60.0:
         return f"{int(whole)}s"
-    return duration(whole)
+    if whole < 3600.0:
+        return f"{int(whole // 60)}m{int(whole % 60)}s"
+    if whole < 86400.0:
+        return f"{int(whole // 3600)}h{int(whole % 3600 // 60)}m"
+    return f"{int(whole // 86400)}d{int(whole % 86400 // 3600)}h"
 
 
 def per_second(tokens: int | None, seconds: float | None) -> str:

@@ -465,7 +465,8 @@ the interface in the entire plan.
 | | per-lane ceiling | `/healthz` → the context counter's `request_limit` | **verified live** |
 | | subagent concurrency ceiling | `/healthz` → `subagent_limit` | **exists** |
 | | conversation-scoped roll-up | `/inflight`, keyed (§5) | **new endpoint** |
-| ALARMS | alarm list, ages, acknowledgments | every source, plus policy drift from `/healthz` | **exists** |
+| ALARMS | alarm list, ages, acknowledgments | rules over the model (`ui.app.live.RULES`), which read the pool, the services and the host's answers | **exists** |
+| | `data sources` row: what the board cannot see | `DashboardModel.sight`, derived from the readings (`source_sight`) -- and marked on each affected card's own title | **new, this section** |
 | STACK | per-container state, health, restarts | `docker compose ps --format json` | **exists** |
 | | service-check verdict | the `service-check.json` report the launcher already writes | **exists** |
 | MODULES | whatever each module declares | `module.json` → `dashboard` (M4, §6) | new contract |
@@ -967,9 +968,9 @@ steady, rising and oversubscribed shapes, and asserts the collision-free axis. `
 `ui.flow.scale` primitive with its contract now written on it -- it returns `0.0` for the busy-then-idle
 window above, which is precisely why no caller should take an axis from it.
 
-This moved 20 of the 28 approved frames (the axis ticks and the gridline rows they move) and is the
-fifth re-capture in this conversion, after the LANES denominator, `[,] set`, the drain banner wording
-and the alarms summary row. The new throughput axis reads 25/50/75 against that same `peak 61.4`.
+This moved 20 of the 28 approved frames (the axis ticks and the gridline rows they move). The new
+throughput axis reads 25/50/75 against that same `peak 61.4`. §12 keeps the running list of
+re-captures and their reasons.
 
 ### Step 0 — Freeze the spec (capture only, nothing to change)
 
@@ -1295,7 +1296,10 @@ glyph-width layer, over codepoint samples at both `ambiguous=1` and `ambiguous=2
 **One is still missing: `resize stability` as specified** — paint one model twice at one size and
 assert the card rectangles are identical, which is M8 written as a test. What exists instead is the
 `resize ladder` check in `tools/board/spec.py`, which sweeps sizes for integrity (nothing crosses a
-border, no label loses its step) but never asks whether two paints at the *same* size agree.
+border, no label loses its step) but never asks whether two paints at the *same* size agree. It walks
+each size twice, once with every input answering and once with two of them gone, because a marker on a
+title strip and a row the ALARMS card only reserves when it can afford one are both layout the healthy
+sweep never reaches.
 
 Two properties the live-path work added, at the level of the suite rather than the 19 picture checks,
 because neither is a property of a frame: **a card's figure follows its fact**, asserted by patching
@@ -1406,16 +1410,13 @@ already real, because reading a container's log needs no handle, only Docker.
    reads is **0 = the operator asked to stop**, **75 (`EX_TEMPFAIL`) = this program cannot paint**;
    anything else is a crash, and a crash keeps the stack up, because a defect in the interface must
    never cost the operator their session.
-4. **Panels, preferences, and a header with no invented words.** `ui/widget/overlay.py` draws a view
-   inside the card region and never over the footer, content-sized and bottom-anchored, giving up rows
-   in a stated order and counting what it dropped. `board/views.py` holds the drill-downs, the help,
-   and Settings; every key the legend prints opens one of them, and the two that cannot act yet say so
-   on screen instead of swallowing the press. `ui/app/settings.py` had implemented the operator's
-   terminal preferences — `plain` as the default, atomic writes, unknown keys refused — with **zero
-   callers**; it is now wired, glyph tier applies on the next frame rather than the next launch, and
-   `HARNESS_SETTINGS_ROOT` exists so a test never writes a real preference. The header's `up 2h 14m`,
-   `Darwin/x86_64`, `truecolor` and `6/6` are all reported facts now, each dropped when nobody
-   reported it.
+4. **Panels, preferences, and a header with no invented words.** `board/views.py` holds the
+   drill-downs, the help, and Settings; every key the legend prints opens one of them, and the two
+   that cannot act yet say so on screen instead of swallowing the press. `ui/app/settings.py` had
+   implemented the operator's terminal preferences with **zero callers**; it is now wired, glyph tier
+   applies on the next frame rather than the next launch, and `HARNESS_SETTINGS_ROOT` exists so a test
+   never writes a real preference. The header's `up 2h 14m`, `Darwin/x86_64`, `truecolor` and `6/6`
+   are all reported facts now, each dropped when nobody reported it.
 
 5. **Both directions across the boundary.** `board/sources.py` holds the two things the board polls:
    `NetworkProxySource`, which calls the *same* `collect()` the standalone probe runs — injected rather
@@ -1446,15 +1447,156 @@ already real, because reading a container's log needs no handle, only Docker.
    and any non-TTY stdout keep the text path untouched: a board cannot paint into a pipe, and
    `screen.py` already refuses to write escapes when stdout is not a terminal.
 
-Four golden re-captures came out of this work, each stated rather than quiet: the LANES denominator
-(§8), `[,] set` joining the footer, the drain banner's wording, and the alarms card's summary row. The
-third and fourth are in the next two sections and neither is cosmetic. The second exposed an unrelated
-latent defect — adding a binding can
+**Six golden re-captures, and every one of them is a stated reason rather than a quiet overwrite.**
+This is the standing list, newest last, and each is described where the defect is:
+
+1. the LANES `share` denominator, which had been three rows divided by two different quantities (§8);
+2. `[,] set` joining the footer, which exposed the legend-truncation defect described below;
+3. the drain banner's wording, which promised an effect nothing could produce;
+4. the alarms card's summary row, which printed the fixture's ages over live rows, and the `[m] mute`
+   hint it dropped, which no key bound;
+5. the throughput and capacity axis scale, which clipped history (see §8's axis section);
+6. the duration ladder, which moved 28 of 28 frames because every elapsed figure on the board changed
+   format at once -- header uptime, service-check ages, the IN FLIGHT elapsed column, and the busy
+   window -- and which also re-formatted the mock fixture's own elapsed literals so the approved
+   picture demonstrates the format a live board actually emits rather than one it never produces.
+
+The second exposed an unrelated latent defect — adding a binding can
 make a tier's widest item exceed its own equal column, and `cells()` clips rather than refusing, which
 is how the footer began printing `[q] qu…` at 80 columns. The legend now drops whole items before it
 shortens one, and never abbreviates `[q]` or `[?]`, which are the two the operator cannot recover
 without. `tests/test_ui_keymap.py::test_no_key_is_ever_cut_in_half` asserts that across 80–320 columns,
 and it immediately caught the same defect already sitting in the alarms card's hint row, now fixed too.
+
+### The collector warms up before the board is given the terminal
+
+`start.sh` runs one synchronous `harness_snapshot.py --once` before it execs the board, and prints the
+reason if it fails. The collector is on a ten-second cycle and the board polls its file at five, so a
+purely background launch meant the first frame of every session went out with no container facts -- and
+the board, correctly reporting what it could see, opened with an alarm on the operator's own screen
+seconds after a launch that had done nothing wrong. Two mechanisms replaced that race, because a grace
+period alone still leaves an empty first frame:
+
+- the warm-up means the snapshot exists before frame one, and `--once` exits non-zero only when the
+  container never received it. `cycle()` deliberately swallows every failure and keeps going -- a
+  collector that dies on a hiccup leaves a frozen STACK card with no reason on screen -- so "the cycle
+  ran" is not the same fact as "the board got the data", and `payload["delivered"]` is what carries the
+  difference to a return value;
+- `SOURCE_MEANING[name]["grace"]` suppresses the *alarm* for a source that is merely young, in case the
+  warm-up is ever slow or absent. The proxy gets no grace, because it is reachable from the first frame
+  and its silence is genuinely news. Suppressing the alarm is not suppressing the fact: an empty STACK
+  card used to draw a titled box with nothing in it, which on a live board is the normal first second
+  of every session, so it now says `no container status reported yet` (`AnEmptyCardSaysItIsEmpty`).
+  Absence has to be stated by the widget it belongs to, or a grace period just relocates the confusion
+  from the alarm row to the blank space where a card's content should be.
+
+### What `a` is for, and why the drill-down is a modal
+
+The alarm card is where an operator looks when something is wrong, so its detail view is the one they
+are most likely to open in a bad mood. Four rules came out of the first real launch, where it produced
+a row reading `source host   host: the host collector has not run yet   270.2703822040057` inside a
+pink box overlapping STACK.
+
+**No internal vocabulary on screen.** `host` is a source key; "the host collector" is a process the
+operator has never been told about, and naming it as the symptom gives them nothing to act on. Each
+source now states its own loss in the words a reader needs, at the three lengths the board asks for --
+a noun for an aggregate line ("stack status"), a mark for a card title ("no data"), and a sentence for
+the modal ("containers, the session URL and the service checks are all read on the host, and none of it
+has arrived"). The technical reason is still kept, on the sight record rather than on the alarm, and
+the modal prints it on its own line under the sentence it explains: the person debugging a launch needs
+it, and there is no reason to make them open a log file three directories deep to get it.
+
+**A label is never derived from an id.** The old fallback was `alarm_id.replace("-", " ")`, which is
+how `source-host` became `source host` -- an English-looking phrase that names nothing. `Alarm.label`
+is now required in practice, and the fallback is the fixed phrase `unresolved condition`, because a
+missing label is a bug in the rule and the card should say that rather than launder a key.
+
+**Every duration on the board uses one ladder.** `<1s`, `47s`, `1m0s`, `59m59s`, `1h0m`, `23h59m`,
+`1d4h` -- unit always present, precision dropped as the span grows, no fractional rungs. Four separate
+formatters existed (`duration`, an `age` differing only by suppressing the tenth, the header's
+`format_uptime`, and inline `f"{age}s"` in the alarms row and the modal), so one screen could print
+`2h 14m`, `2h14m` and `270.2703822040057` for three intervals of the same kind. `ui.units.duration`
+is now the only one, and `tests/test_ui_units.py::DurationTests` pins every rung plus "no rung is ever
+a bare number". Note the deliberate exception: a sub-second *measurement* -- time to first token, queue
+admission latency -- is not elapsed time, must not route through this, and reads as garbage under it
+(`p50 0.4s` would become `<1s`).
+
+**Alarms have two phrasings, because the card is 26 columns wide at the support floor.** Live alarms
+used to carry one sentence repeated as three ladder rungs, so the card had nothing to fall back to and
+truncated `no counter on this board is coming from the proxy any more` mid-word. `Rule` states a short
+form and the source table states a two-word mark, and
+`tests/test_ui_live.py::EveryAlarmHasAShortForm` asserts both structurally: every rule has one, it is
+genuinely shorter, it fits the narrow card *as rendered*, and the modal still shows the full sentence.
+
+**The drill-down occludes the widgets.** It used to be a content-sized panel, bottom-anchored inside
+the card region, drawn with `card(framed=True)` -- a plain rectangle, no rail, no accent tab, no glyph
+mark, and a lower-case title while every card shouted. On screen that was indistinguishable from a
+rendering bug, and it covered whichever card happened to be bottom-right. `overlay.panel` now fills
+`overlay.interior()` (everything between the header and the legend, taken from the planner's own
+measurements so a drain banner moves it for free), draws through the same `card()` every widget uses,
+titles itself in the same register with the card's own glyph mark, and budgets rows from the region
+instead of the inherited 8-row `MAX_OVERLAY_ROWS` -- which was a launch-flow number and meant a log
+view showed five lines and counted the rest. The chrome is the one thing it still will not cover: the
+legend is how you find the key that leaves, so a modal that hid it would be inescapable.
+
+**The key that opens a modal closes it,** alongside Escape, and the modal's own footer says so --
+`esc or a to close`, generated from the keymap via `key_for()` rather than written by the view, because
+the view's name and its binding are facts about a table it does not own.
+
+### Two kinds of bad news, and the three places one of them is said
+
+The row quoted above was an alarm, and the reason it read so badly is that it was the wrong *kind* of
+statement. `pool 91% reserved` is a condition of the operator's workload. `the proxy is not answering`
+is a reason to distrust that number. They shared one list, one severity scale, and one count in the
+ALARMS title, so the thing an operator acts on competed with the state of the interface -- and a board
+that could see nothing at all still reported `ALARMS none`, which is the same page with the meanings
+reversed.
+
+They are separate now. `ui.model.dashboard.SourceSight` is a record of what the board can still see of
+one source, and `DashboardModel.sight` holds one per polled source -- including the healthy ones,
+because a list of problems cannot distinguish "this figure is current" from "nobody was asked".
+`ui.app.live.source_sight` builds them from the readings, never from the model: a failed poll is an
+absence of facts, so no rule over the model can see it, and that is why it was never a rule. The per
+source grace that keeps a launch from opening by declaring itself broken now suppresses the *degraded
+state* rather than an alarm, and still carries the reason, so a modal opened in the first seconds can
+say what is pending.
+
+`tools/board/sight.py` decides where each statement is said, in three registers:
+
+* **the card that reads the lost source marks its own title** -- `CAPACITY  ·  no data`, or `45s old`
+  for a source that has gone quiet. Which cards a source feeds is a declared table (`CARD_SOURCES`),
+  not a derivation: nothing general can know that LANES reads the pool while STACK reads the collector,
+  and a card not listed stays silent rather than accusing the wrong input.
+* **the ALARMS card states the worst loss** on one row under a `data sources` heading, with the count
+  of degraded inputs on the heading -- so two lost inputs read `data sources (2): no live figures`.
+  Its title count stays a count of workload conditions.
+* **the modal lists every one**, each with its full sentence, its age where it has one, its internal
+  reason, and the fields a source failed to report. The age appears only here in figures: the card's
+  two-word mark has room for `45s old` but not for the sentence it qualifies, and "has gone quiet"
+  with no number is not the fact anyone acts on.
+
+All three choose *which* input to name through one function (`sight.pick`), because the ALARMS row, a
+card's mark and the modal's first line are three renderings of one judgement. Three hand-written
+orderings would disagree as soon as two inputs went bad at once, and the operator reads them side by
+side.
+
+A mark rather than a sentence on the cards, because one lost source feeds four of them: the same eight
+words printed four times on one screen reads as a fault in the renderer, and a sentence costs a row --
+which on a chart card is a row taken off the plot. Neither a card's accent nor its border moves for a
+lost input, for the reason the calm mark already gives: a widget that changes colour with its own
+content is a widget you have to look for instead of one you can glance at.
+
+Two rules the wording had to earn. **Silent outranks stale** on a card fed by both, because an old
+figure still says something and a figure with no input says nothing -- `STACK · 45s old` beside a dead
+proxy reassures the wrong way. And **an answer that omitted a field is not a lost input**: it marks
+`partial`, never `no data`, because the figures on that card are live and simply not exhaustive.
+
+The section gives its row up before it is drawn. What it may never take is an alarm's own row, or the
+calm mark's art on a card tall enough to paint it; the footer under a list of alarms, and a card too
+short for the art anyway, both cost it nothing. `python3 -m board --check` walks the whole size ladder
+twice, once sighted and once with two inputs gone, so that policy is measured at every geometry rather
+than argued about -- and the approved frames are byte-identical through all of it, because the mock
+path carries no sight records and a healthy board must draw exactly what it drew before.
 
 ### The two defects the live path turned up
 

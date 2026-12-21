@@ -29,6 +29,7 @@ from ui.chroma import tokens  # noqa: E402
 from ui.glyph import width  # noqa: E402
 from ui.glyph.tier import NF_G, PLAIN_G  # noqa: E402
 from ui.grid.canvas import Canvas  # noqa: E402
+from ui.model import dashboard  # noqa: E402
 from ui.widget import panel  # noqa: E402
 
 # The full ladder redraws several thousand boards; the suite samples it and
@@ -387,17 +388,16 @@ class AlarmAgesAreFormatted(unittest.TestCase):
         # `age_w` is measured from the same strings that get drawn: a column reserved for `51s` and
         # filled with `1m30s` would clip, and one reserved for seventeen digits is a clipped label.
         out = self.frame([0.00042470199696253985, 4.839706295999349, 7_000.0])
-        self.assertRegex(out, r"condition 0\s+0s")
+        self.assertRegex(out, r"condition 0\s+<1s")
         self.assertIn("1h56m", out)
-        self.assertNotRegex(out, r"\d\.\d{5,}s")
+        self.assertNotRegex(out, r"\d\.\d{3,}s")
 
     def test_the_summary_row_follows_the_rows_it_sums_up(self):
         # At 160 columns the alarms card is ~30 wide, so `cells` takes the short rung of each
-        # column:
-        # `1m30s ago` and `10m00s` rather than "newest …/oldest …". Which rung is chosen is the
-        # ladder's business; that the *figures* are the rows' is this test's.
+        # column: `1m30s ago` and `10m00s` rather than "newest …/oldest …". Which rung is chosen is
+        # the ladder's business; that the *figures* are the rows' is this test's.
         out = self.frame([600.0, 90.0])
-        self.assertIn("10m00s", out, "the oldest alarm is not the oldest row")
+        self.assertIn("10m0s", out, "the oldest alarm is not the oldest row")
         self.assertIn("1m30s ago", out, "the newest alarm is not the newest row")
         self.assertNotIn("51s", out, "the fixture's ages are still on the card")
 
@@ -454,6 +454,223 @@ class TheLanesCardSharesThePoolsNumber(unittest.TestCase):
         self.assertIn("subagent ceiling 3", out)
         self.assertIn("counters 1/2", out)
         self.assertNotIn("180,000 out/min", out, "the footer still names the mock's window")
+
+
+class AnEmptyCardSaysItIsEmpty(unittest.TestCase):
+    """A widget shaped like the others and reporting nothing is not a gap acknowledged.
+
+    The STACK card drew a titled, bordered, empty box when no service had been named -- which on a
+    live board is the normal first state, since container facts arrive on a slower path than the
+    counters. During that window there is deliberately no alarm (see the grace in
+    ``ui.app.live.SOURCE_MEANING``), so the card is the only place the absence can be stated, and a
+    silent box leaves the operator to guess between "nothing is running" and "nobody was asked".
+    """
+
+    def frame(self, services):
+        import dataclasses
+
+        props = dataclasses.replace(board.props_from_fixtures(), services=services)
+        return board.draw_board(160, 48, NF_G, p=props).plain()
+
+    def test_no_services_is_named_rather_than_left_blank(self):
+        out = self.frame(())
+        band = out[out.index("STACK"):][:400]
+        self.assertIn("no container status reported yet", band)
+
+    def test_a_card_with_services_does_not_claim_emptiness(self):
+        # Falsifiable both ways: a branch that always printed the sentence would satisfy the test
+        # above without ever being reached by a real stack.
+        out = self.frame([("kimi-agent", True, 0.0)])
+        self.assertIn("kimi-agent", out)
+        self.assertNotIn("no container status reported yet", out)
+
+class WhatTheBoardCannotSeeIsMarkedRatherThanAlarmed(unittest.TestCase):
+    """A lost input is a caveat on a figure, not a condition the operator has to act on.
+
+    It used to arrive as an alarm, so a proxy that stopped answering consumed the red tier beside
+    "your allowance is nearly gone" and the ALARMS count meant whichever of the two happened to be
+    true. Now each card that reads the dead source marks its own title, the ALARMS card states the
+    gap once under a heading that does not read as an alarm, and the count stays a count of
+    workload conditions.
+    """
+
+    SIGHT = (
+        dashboard.SourceSight(source="proxy", state="silent", noun="live figures",
+                              lost="no live figures", marker="no data",
+                              lost_long="the proxy is not answering",
+                              detail="connection refused"),
+        dashboard.SourceSight(source="host", state="stale", noun="stack status",
+                              lost="last refreshed 45s ago", marker="45s old",
+                              lost_long="the container list has not been refreshed",
+                              aged="last refreshed", age_seconds=45.0),
+    )
+
+    def frame(self, sight=(), alarms=(), width=240, height=50):
+        props = dataclasses.replace(board.props_from_fixtures(),
+                                    sight=sight, alarms=alarms)
+        return board.draw_board(width, height, NF_G, p=props).plain()
+
+    def test_a_card_marks_only_the_sources_it_reads(self):
+        out = self.frame(self.SIGHT)
+        # The marker follows everything the title already says, so a count that was there before the
+        # input died is not displaced by the news that it is now stale.
+        for name in ("CAPACITY", "THROUGHPUT", "LANES"):
+            self.assertIn(f"{name}  ·  no data", out, f"{name} slept through its input dying")
+        self.assertIn("IN FLIGHT 9  ·  no data", out, "IN FLIGHT slept through its input dying")
+        # STACK reads the host and the proxy, and a source that is not answering outranks one that
+        # has merely gone quiet: `45s old` beside a dead proxy would reassure the wrong way.
+        self.assertIn("STACK  ·  no data", out)
+        self.assertNotIn("STACK  ·  45s old", out)
+
+    def test_a_healthy_board_marks_nothing(self):
+        """The falsifiable half: a marker painted unconditionally passes every test above."""
+        out = self.frame()
+        for name in ("CAPACITY", "THROUGHPUT", "IN FLIGHT", "LANES", "STACK"):
+            self.assertNotIn(f"{name}  ·", out, f"{name} caveated a figure that has an input")
+        self.assertNotIn("data sources", out)
+
+    def test_the_alarms_count_is_the_operators_trouble_and_nothing_else(self):
+        out = self.frame(self.SIGHT)
+        self.assertIn("ALARMS  none", out,
+                      "a dead proxy was counted as a condition of the workload")
+        # Two inputs are degraded, and the heading says so while naming the worst: the count is the
+        # reason the row cannot be mistaken for one alarm that has moved cards.
+        self.assertIn("data sources (2): no live figures", out,
+                      "the marks had nothing anywhere to explain which input they meant")
+
+    def test_the_count_and_the_section_are_two_different_claims(self):
+        """Both kinds of bad news at once, each in its own voice on the same card."""
+        out = self.frame(self.SIGHT, alarms=board.props_from_fixtures().alarms)
+        self.assertIn("ALARMS  4", out, "the workload's own alarms stopped being counted")
+        self.assertIn("data sources (2): no live figures", out)
+
+    def test_a_card_fed_by_two_inputs_marks_the_worse_one_in_any_poll_order(self):
+        """STACK reads the host and the proxy, and one mark has to cover both.
+
+        Built both ways because the ranking is the claim: a card that showed whichever record
+        arrived last would change its own title depending on the order two independent cadences
+        happened to answer in, which is a mark nobody can read as a fact.
+        """
+        stale = dashboard.SourceSight(source="proxy", state="stale", noun="live figures",
+                                      lost="last answered 45s ago", marker="45s old",
+                                      lost_long="the proxy has gone quiet", aged="last answered",
+                                      age_seconds=45.0)
+        partial = dashboard.SourceSight(source="host", state="ok", noun="stack status",
+                                        lost="stack status incomplete", marker="partial",
+                                        lost_long="stack status is missing figures it reported",
+                                        missing=("services",))
+        for order in ((stale, partial), (partial, stale)):
+            with self.subTest(order=[r.source for r in order]):
+                out = self.frame(order, width=200, height=50)
+                self.assertIn("STACK  ·  45s old", out,
+                              "the card marked itself by arrival order rather than by severity")
+
+    def test_a_short_card_keeps_its_alarms_and_gives_up_the_section(self):
+        """The section is the board talking about itself, so it is the first thing to go.
+
+        Measured by rendering rather than by a constant: what the card can afford depends on the
+        plan, and a hand-picked height would only have been a number that happened to work.
+        """
+        alarms = board.props_from_fixtures().alarms
+        wide = self.frame(self.SIGHT, alarms)
+        self.assertIn("data sources", wide)
+        narrow = self.frame(self.SIGHT, alarms, width=120, height=30)
+        self.assertNotIn("data sources", narrow,
+                         "the section cost the card a row its own alarms needed")
+        self.assertIn("ALARMS  4", narrow)
+        self.assertIn("rate window", narrow, "the alarms themselves were squeezed out")
+
+    def test_the_section_survives_a_card_too_small_for_the_calm_art(self):
+        """Where the art has already been reduced to one line, the section is not competing.
+
+        This is the state a small terminal reaches at launch: the board cannot paint its all-quiet
+        mark *and* hides its own gaps, which is two excuses on screen and no information.
+        """
+        out = self.frame(self.SIGHT, width=120, height=30)
+        self.assertIn("no alarms this session", out, "the premise: the art did not fit")
+        self.assertIn("data sources (2): no data", out)
+
+
+class TheAlarmsModalCarriesTheAccountTheCardHasNoRoomFor(unittest.TestCase):
+    """The card states the worst loss; the modal states all of them, and why.
+
+    `detail` is internal vocabulary -- the reason one person debugging a launch needs and nobody
+    operating the board should have to read -- so it appears only where it was asked for.
+    """
+
+    def rows(self, sight, alarms=(), width=100):
+        from board import views
+
+        props = dataclasses.replace(board.props_from_fixtures(), sight=sight, alarms=alarms)
+        view = views.build_views(None)["alarms"]
+        return " \n".join(t for t, _ink in view.rows(props, None, None, width=width))
+
+    def test_every_lost_input_is_listed_with_its_reason(self):
+        text = self.rows(WhatTheBoardCannotSeeIsMarkedRatherThanAlarmed.SIGHT)
+        self.assertIn("data sources", text)
+        self.assertIn("the proxy is not answering", text)
+        self.assertIn("connection refused", text, "the technical reason was dropped with the alarm")
+        self.assertIn("container list has not been refreshed", text)
+
+    def test_a_source_that_omitted_a_field_says_which(self):
+        sight = (dashboard.SourceSight(source="proxy", state="ok", noun="live figures",
+                                       lost="live figures incomplete", marker="partial",
+                                       lost_long="live figures is missing some of its own count",
+                                       missing=("counters",)),)
+        text = self.rows(sight)
+        self.assertIn("not reported: counters", text)
+
+    def test_the_modal_lists_the_worst_loss_first(self):
+        """Poll order is not severity, and this panel is read top-down.
+
+        Built with the quiet source first on purpose: if the view preserved the model's order the
+        assertion would still pass for the wrong reason, and the whole point is that it does not.
+        """
+        order = (WhatTheBoardCannotSeeIsMarkedRatherThanAlarmed.SIGHT[1],
+                 WhatTheBoardCannotSeeIsMarkedRatherThanAlarmed.SIGHT[0])
+        text = self.rows(order).split("\n")
+        lines = [n for n, line in enumerate(text) if "container list has not been refreshed" in line
+                 or "proxy is not answering" in line]
+        self.assertEqual(len(lines), 2, text)
+        self.assertIn("proxy is not answering", text[lines[0]],
+                      "a source that is not answering ranked below one that is merely old")
+
+    def test_a_quiet_source_says_how_quiet(self):
+        """The card marks `45s old` and its sentence does not carry a number.
+
+        So the modal is the only place the age can be stated, and "has gone quiet" without one is
+        the difference between a slow cycle and a source that stopped being observed altogether.
+        """
+        stale = dashboard.SourceSight(source="proxy", state="stale", noun="live figures",
+                                      lost="last answered 45s ago", marker="45s old",
+                                      lost_long="the proxy has gone quiet", aged="last answered",
+                                      age_seconds=45.0)
+        text = self.rows((stale,))
+        self.assertIn("last answered 45s ago", text)
+        self.assertNotRegex(text, r"45\.0", "the age reached the modal as a raw float")
+
+    def test_a_silent_source_states_no_age_it_does_not_have(self):
+        """A failed poll knows when it failed, not when the last answer arrived."""
+        silent = dashboard.SourceSight(source="proxy", state="silent", noun="live figures",
+                                       lost="no live figures", marker="no data",
+                                       lost_long="the proxy is not answering",
+                                       detail="connection refused")
+        text = self.rows((silent,))
+        self.assertNotIn("ago", text,
+                         "the modal invented an age for a source that is not answering")
+        self.assertIn("technical: connection refused", text)
+
+    def test_a_board_that_sees_everything_says_all_quiet(self):
+        """The other half: the section must not reserve a heading on a healthy board."""
+        text = self.rows(())
+        self.assertNotIn("data sources", text)
+        self.assertIn("all quiet", text)
+
+    def test_a_board_with_no_alarms_but_no_sight_does_not_claim_all_quiet(self):
+        text = self.rows(WhatTheBoardCannotSeeIsMarkedRatherThanAlarmed.SIGHT)
+        self.assertNotIn("all quiet", text,
+                         "the modal promised quiet on a board that cannot hear anything")
+        self.assertIn("no alarms", text)
 
 
 class AnOversubscribedPoolStillPaints(unittest.TestCase):

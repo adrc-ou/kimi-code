@@ -269,7 +269,12 @@ class ProxyToBoardTests(unittest.IsolatedAsyncioTestCase):
         lane, label, phase, elapsed, carried, fill, rate, _colour = rows[0]
         self.assertEqual(lane, "sub")
         self.assertEqual(phase, "admitted")
-        self.assertEqual(elapsed, "0.0s")
+        # `ui.units.duration` is the one ladder every elapsed figure on the board uses, and it has
+        # no fractional rungs: a request caught inside its own first second reads `<1s` rather than
+        # `0s`, because `0s` in an elapsed column reads as a stalled request. Sub-second
+        # *measurements* (time to first token) are a different quantity and do not route through it
+        # at all.
+        self.assertEqual(elapsed, "<1s")
         self.assertEqual(rate, units.BLANK, "nothing has streamed, so there is no rate to claim")
         self.assertEqual(carried, f"{units.compact(model.requests[0].tokens_est)}/55.8k")
         self.assertGreater(fill, 0.0)

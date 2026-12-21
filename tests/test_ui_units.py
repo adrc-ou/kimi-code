@@ -42,19 +42,47 @@ class CompactTests(unittest.TestCase):
 
 
 class DurationTests(unittest.TestCase):
-    def test_under_a_minute_keeps_the_tenth_the_poll_interval_makes_meaningful(self):
-        self.assertEqual(units.duration(3.24), "3.2s")
-        self.assertEqual(units.duration(0.0), "0.0s")
+    def test_under_a_minute_reads_as_whole_seconds(self):
+        # No fractional rungs. The board's own poll is one second, so a tenth on an elapsed figure
+        # is a digit the reader cannot check, and `12.4s` next to `41.0s` in the same column reads
+        # as precision the measurement does not have.
+        self.assertEqual(units.duration(3.24), "3s")
+        self.assertEqual(units.duration(59.9), "59s")
 
-    def test_past_a_minute_switches_to_minutes_and_pads_the_seconds(self):
-        self.assertEqual(units.duration(64.0), "1m04s")
-        self.assertEqual(units.duration(1084.0), "18m04s")
+    def test_inside_the_first_second_it_says_so_rather_than_zero(self):
+        """`0s` in an elapsed column reads as a stalled request: a false alarm on screen."""
+        self.assertEqual(units.duration(0.0), "<1s")
+        self.assertEqual(units.duration(0.6), "<1s")
+        self.assertEqual(units.duration(0.999), "<1s")
 
-    def test_past_an_hour_the_minutes_are_enough(self):
-        self.assertEqual(units.duration(7_440.0), "2h04m")
+    def test_past_a_minute_the_seconds_join_the_minutes(self):
+        self.assertEqual(units.duration(60.0), "1m0s")
+        self.assertEqual(units.duration(64.0), "1m4s")
+        self.assertEqual(units.duration(1084.0), "18m4s")
+        self.assertEqual(units.duration(3599.0), "59m59s")
 
-    def test_a_negative_age_reads_as_zero_and_not_as_a_crash(self):
-        self.assertEqual(units.duration(-5.0), "0.0s")
+    def test_past_an_hour_the_minutes_are_enough_and_they_are_not_padded(self):
+        self.assertEqual(units.duration(3600.0), "1h0m")
+        self.assertEqual(units.duration(7_440.0), "2h4m")
+        self.assertEqual(units.duration(7_620.0), "2h7m")
+        self.assertEqual(units.duration(86_399.0), "23h59m")
+
+    def test_past_a_day_the_hours_are_enough(self):
+        self.assertEqual(units.duration(86_400.0), "1d0h")
+        self.assertEqual(units.duration(100_800.0), "1d4h")
+        self.assertEqual(units.duration(604_800.0), "7d0h")
+
+    def test_every_rung_carries_a_unit(self):
+        # The defect that produced `270.2703822040057` on a modal row: a float difference printed
+        # straight out, unit-less, at a reader who had no way to tell seconds from hours.
+        for value in (0.0, 0.4, 5.0, 47.0, 60.0, 270.0, 3600.0, 90_000.0):
+            with self.subTest(value=value):
+                text = units.duration(value)
+                self.assertTrue(text[-1] in "shmd", f"{value} -> {text!r} has no unit")
+                self.assertNotIn(".", text, f"{value} -> {text!r} carries a fractional part")
+
+    def test_a_negative_age_reads_as_the_youngest_rung_and_not_as_a_crash(self):
+        self.assertEqual(units.duration(-5.0), "<1s")
 
     def test_no_measurement_is_not_the_same_as_no_time_elapsed(self):
         self.assertEqual(units.duration(None), units.BLANK)

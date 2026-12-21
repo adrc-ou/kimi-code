@@ -7,7 +7,7 @@ step in between -- a poll returned a payload, so what is now true, and does the 
 know -- and without an owner that step gets written wherever the last feature was added, which is
 how a dashboard ends up with its alarm logic distributed across six widgets.
 
-Two properties are deliberate.
+Three properties are deliberate.
 
 **Alarms are derived, never emitted.** Every alarm here is a function of current state, so one
 clears by the condition stopping, not by being acknowledged or scrolled past. An `Event` is the
@@ -19,6 +19,12 @@ that vanished when read would be a lie.
 for gateway timeouts, because the model does not carry those figures yet. A guessed threshold would
 raise an alarm whose text could not be defended when it fired, and the operator's only remedy for a
 board that cries wolf is to stop reading it.
+
+**Whether the board can still see a source is a fact about the readings, not the model.** A failed
+poll is an absence of facts, so nothing computed over the model can notice it: `source_sight` reads
+the poll log instead and hands the answer to the widgets as its own field. It is kept out of
+`alarms` because the two kinds of statement rank differently -- a lost input is a reason to distrust
+the number, not a condition to act on -- and `board.sight` is where each of them gets said.
 """
 
 from __future__ import annotations
@@ -26,9 +32,10 @@ from __future__ import annotations
 import dataclasses
 import time
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from ui import units
 from ui.model.dashboard import (
     SAMPLE_DT,
     SAMPLE_LIMIT,
@@ -37,6 +44,7 @@ from ui.model.dashboard import (
     Event,
     HostAction,
     Sample,
+    SourceSight,
     empty,
 )
 from ui.source.base import Reading, SourceLoop, now
@@ -49,8 +57,8 @@ POOL_ALARM = 0.995
 
 #: Fields the probe is told to expect that a given plan may legitimately not emit. `engines` is
 #: reported by `/healthz` only when the plan declares a local engine, so a remote-only stack is
-#: missing it every single poll, and warning about that once a second forever would teach the
-#: operator to read the amber tier as weather.
+#: missing it every single poll, and marking four cards `partial` once a second forever would teach
+#: the operator to read that mark as weather.
 OPTIONAL_MISSING = frozenset({"engines"})
 
 
@@ -68,12 +76,20 @@ class Rule:
     when: Callable[[DashboardModel], bool]
     text: Callable[[DashboardModel], str]
     reason: str
+    #: A second, shorter phrasing for the widths the card cannot give a sentence. Optional: a rule
+    #: without one still works, it just clips on a narrow board.
+    short: Callable[[DashboardModel], str] | None = None
 
     def describe(self, model: DashboardModel) -> Alarm | None:
         if not self.when(model):
             return None
+        # `reason` stays in this table on purpose: it says why the *rule* is shaped as it is -- its
+        # severity, its threshold -- which is a note for whoever edits the table. Everything an
+        # operator sees is in `text` and `short`, and a rule whose evidence does not fit those two
+        # strings is a rule whose evidence is not worth showing.
         return Alarm(alarm_id=self.alarm_id, severity=self.severity, text=self.text(model),
-                     first_seen=0.0, label=self.label)
+                     first_seen=0.0, label=self.label,
+                     short=self.short(model) if self.short is not None else "")
 
 
 def _pool_fraction(model: DashboardModel) -> float:
@@ -110,6 +126,7 @@ RULES: tuple[Rule, ...] = (
         severity="alarm",
         when=lambda m: _pool_fraction(m) >= POOL_ALARM,
         text=lambda m: f"{m.pool.reserved:,} of {m.pool.budget:,} in flight",
+        short=lambda m: f"{m.pool.percentage:.0f}% of the allowance in flight",
         reason="at this level the next request waits for one to finish, which is indistinguishable "
                "from a hang unless the board says so",
     ),
@@ -119,6 +136,7 @@ RULES: tuple[Rule, ...] = (
         severity="warn",
         when=lambda m: POOL_WARN <= _pool_fraction(m) < POOL_ALARM,
         text=lambda m: f"{m.pool.percentage:.0f}% of the in-flight allowance is reserved",
+        short=lambda m: f"allowance {m.pool.percentage:.0f}% full",
         reason="warn and not alarm: a full allowance is still compliant, it is only slow, and the "
                "operator should not be trained to ignore the red tier",
     ),
@@ -131,6 +149,7 @@ RULES: tuple[Rule, ...] = (
                        + (f": {_services_named(m, 'policy')[0].detail}"
                           if _services_named(m, "policy") and
                           _services_named(m, "policy")[0].detail else ""),
+        short=lambda m: "the proxy cannot verify its own policy",
         reason="fail-closed is the whole point of routing through a proxy; while it cannot verify, "
                "no number on this board is a guarantee of anything",
     ),
@@ -140,6 +159,8 @@ RULES: tuple[Rule, ...] = (
         severity="alarm",
         when=lambda m: bool([n for n in _failing(m) if n != "policy"]),
         text=lambda m: "failing: " + ", ".join(n for n in _failing(m) if n != "policy"),
+        short=lambda m: (", ".join(n for n in _failing(m) if n != "policy")
+                         or "a service is failing"),
         reason="a container that died takes its lane with it, and the request that was queued for "
                "it will simply never start",
     ),
@@ -149,14 +170,16 @@ RULES: tuple[Rule, ...] = (
         severity="warn",
         when=lambda m: bool(_refused(m)),
         text=_refused_text,
+        short=lambda m: "; ".join(f"{a.action} refused" for a in _refused(m)),
         reason="the operator asked the host for something through the board and the host said it "
                "could not do it. The panel it was asked from shows the same sentence; this is what "
                "makes it visible after the panel is closed, which is when it matters",
     ),
-    # No rule here for "the board stopped hearing from the stack". That condition reaches no
-    # part of the model -- a failed poll is an absence of facts, not a fact -- so no function
-    # model can see it, and `unavailable_alarms` reads the readings instead. A rule whose `when`
-    # cannot fire would only advertise a severity nobody can trigger.
+    # No rule here for "the board stopped hearing from the stack". That condition reaches no part of
+    # the model -- a failed poll is an absence of facts, not a fact -- so no function over the model
+    # can see it, and `source_sight` reads the readings instead. It stays out of this tuple for a
+    # second reason: a rule's severity ranks the operator's trouble, and no amount of reserved
+    # allowance is explained by a source that did not answer.
 )
 
 
@@ -165,23 +188,144 @@ def alarms_for(model: DashboardModel) -> tuple[Alarm, ...]:
     return tuple(rule.describe(model) for rule in RULES if rule.describe(model) is not None)
 
 
-def unavailable_alarms(readings: Sequence[Reading], *, at: float) -> tuple[Alarm, ...]:
-    """Alarms about the board's own sight, which no model field can express.
+#: How the board describes the loss of a source, in words an operator can act on.
+#:
+#: Keyed by the source name, but never *built* from it. `host` and `compose` are keys that appear in
+#: the snapshot JSON; the first phrase ever shown here was `f"{reading.source}: {error}"`, which put
+#: `host: the host collector has not run yet` on the card. That is a field name and an internal
+#: component, not a symptom, and it told the operator nothing about what their screen had lost.
+#:
+#: Seven keys per source, because one lost input is described at four lengths and in two tenses, and
+#: a card mark and a modal sentence are not the same string:
+#:
+#: * `label` -- the noun, for the modal's "`stack status`: the full sentence" line, and for any
+#:   aggregate that has to name the input rather than its symptom;
+#: * `marker` -- the affected card's title mark, two words at most ("no data"), because one lost
+#:   source feeds four cards and a longer phrase on each reads as a renderer fault;
+#: * `lost` -- the ALARMS card's one row, sized to sit in a 26-column card ("no container status");
+#: * `lost_long` / `stale_long` -- the full sentence per tense, for the modal, where there is room
+#:   to say what is affected rather than only that something is;
+#: * `stale` -- how this source ages in the operator's head, and the prefix of both the ALARMS row
+#:   and the modal's age line: "last answered 45s ago" for a poll, "last refreshed" for a file.
+#:
+#: `marker` and `lost` are both overridden for a source that answered but omitted a field, which is
+#: a third state: that record marks `partial` and never `no data`, because its figures are live.
+#:
+#: `grace` is how long a source may stay silent before its loss is treated as real. The container
+#: facts ride a collector on a ten-second cycle that starts *beside* the container rather than
+#: before it, so without grace the first frame of every launch opened by declaring the interface
+#: broken -- and a warning that always fires at startup is one the operator learns to ignore, which
+#: is worse than no warning at all. The proxy gets none: it is reachable from the first frame, and
+#: its silence is genuinely news.
+SOURCE_MEANING = {
+    "proxy": {
+        "label": "live figures",
+        "lost": "no live figures", "marker": "no data",
+        "lost_long": "the proxy is not answering, so no counter on this board is current",
+        "stale_long": "the proxy has gone quiet, so every counter here is as of the last answer",
+        "stale": "last answered",
+        "grace": 0.0,
+    },
+    "host": {
+        "label": "stack status",
+        "lost": "no container status", "marker": "no data",
+        "lost_long": ("containers, the session URL and the service checks are all read on the "
+                      "host, and none of it has arrived"),
+        "stale_long": ("containers, the session URL and the service checks come from the host, "
+                       "and nothing new has arrived from it"),
+        "stale": "last refreshed",
+        "grace": 25.0,
+    },
+    "compose": {
+        "label": "stack status",
+        "lost": "no container status", "marker": "no data",
+        "lost_long": "the containers in this stack are not being reported",
+        "stale_long": "the container list has not been refreshed",
+        "stale": "last refreshed",
+        "grace": 25.0,
+    },
+    "session": {
+        "label": "session details",
+        "lost": "no session details", "marker": "no data",
+        "lost_long": "the session URL, uptime and platform are not being reported",
+        "stale_long": "the session URL, uptime and platform have not been refreshed",
+        "stale": "last reported",
+        "grace": 25.0,
+    },
+}
+#: Used when a source arrives that this table has never heard of. The fallback must not be the
+#: identifier -- that is the defect this dictionary was introduced to fix -- so an unknown source is
+#: described by its effect and given a generic noun rather than named like a field.
+UNKNOWN_SOURCE = {"label": "board input", "lost": "an input is missing", "marker": "no data",
+                  "lost_long": "a source the board polls has stopped answering",
+                  "stale_long": "a source the board polls has gone quiet",
+                  "stale": "last answered", "grace": 25.0}
 
-    Kept apart from `RULES` because their input is the readings rather than the facts folded from
-    them: a source that fails contributes nothing to the model, so there is nothing in the model for
-    a rule to look at. This is the only honest place to notice it.
+
+def source_sight(readings: Sequence[Reading], missing: Mapping[str, Sequence[str]], *,
+                 at: float, since: float | None = None) -> tuple[SourceSight, ...]:
+    """What the board can see of each source it polls, as a fact rather than as an alarm.
+
+    Every source gets a record, including the healthy ones, because the widgets need to distinguish
+    "this figure is current" from "this figure is old" from "there is no figure" -- and a list of
+    problems cannot make that third distinction, since a source that is simply absent from it could
+    be healthy or never polled.
+
+    `since` is the moment this board started polling, and it is what the per-source grace is
+    measured against. During grace a silent source reports `ok` with its reason in `detail`: the
+    widget it feeds states the gap itself ("no container status reported yet"), which is where the
+    operator is already looking, and the interface does not open by claiming it is broken. Left as
+    None, no grace applies -- which is what a caller asserting "silence is reported" wants, and what
+    makes the parameter's absence from a test mean "not tested" rather than the quieter "quietly
+    swallowed".
     """
     out = []
     for reading in readings:
+        meaning = SOURCE_MEANING.get(reading.source, UNKNOWN_SOURCE)
+        omitted = tuple(name for name in missing.get(reading.source, ())
+                        if name not in OPTIONAL_MISSING)
+        words = {"noun": meaning["label"], "lost": meaning["lost"], "marker": meaning["marker"],
+                 "lost_long": meaning["lost_long"], "aged": meaning["stale"]}
+        stale_words = {**words, "lost_long": meaning["stale_long"]}
         if not reading.ok:
-            out.append(Alarm(alarm_id=f"source-{reading.source}", severity="alarm",
-                             text=f"{reading.source}: {reading.error or 'no answer'}",
-                             first_seen=at))
+            in_grace = since is not None and at - since < meaning["grace"]
+            # The reason is carried even when grace suppresses the state, so a modal opened during
+            # the first seconds of a launch can still say what is pending instead of saying nothing.
+            # `missing` stays empty here: a source that did not answer did not omit a field, and
+            # reporting both would let the modal describe one gap in two contradictory voices.
+            out.append(SourceSight(source=reading.source,
+                                   state="ok" if in_grace else "silent",
+                                   detail=reading.error or "no answer", **words))
         elif reading.stale(at):
-            out.append(Alarm(alarm_id=f"stale-{reading.source}", severity="warn",
-                             text=f"{reading.source} last answered {reading.age(at):.0f}s ago",
-                             first_seen=at))
+            # "no live figures" would be a lie: the figures exist, they are just old. The card
+            # states the age, because that is the fact the operator acts on -- a counter 15 seconds
+            # stale is noise, one 20 minutes stale means the thing it reports has stopped being
+            # observed.
+            age_phrase = units.duration(reading.age(at))
+            stale_words = {**stale_words,
+                           "lost": f"{meaning['stale']} {age_phrase} ago",
+                           # The title marker carries the age and drops the words, because "45s old"
+                           # fits beside a card title and "last answered 45s ago" does not. An old
+                           # answer that is also incomplete marks itself by its age: the age is what
+                           # the operator would act on, and the gaps are listed in the modal.
+                           "marker": f"{age_phrase} old"}
+            out.append(SourceSight(source=reading.source, state="stale",
+                                   age_seconds=reading.age(at),
+                                   # `detail` is only ever the internal reason. The age is a field
+                                   # the modal formats itself, so restating it here would be a
+                                   # second copy of the same number in the same row.
+                                   missing=omitted, **stale_words))
+        elif omitted:
+            # The source answered, so nothing is lost -- it just did not carry a figure the probe
+            # asked for. Marking a card "no data" beside figures that are live is worse than marking
+            # nothing, so an incomplete answer names itself as incomplete and the modal says which.
+            partial = {**words, "lost": f"{meaning['label']} incomplete", "marker": "partial",
+                       "lost_long": f"{meaning['label']} is missing figures it was asked for"}
+            out.append(SourceSight(source=reading.source, state="ok",
+                                   age_seconds=reading.age(at), missing=omitted, **partial))
+        else:
+            out.append(SourceSight(source=reading.source, state="ok",
+                                   age_seconds=reading.age(at), **words))
     return tuple(out)
 
 
@@ -199,6 +343,10 @@ def merge_alarms(previous: Sequence[Alarm], current: Sequence[Alarm], *,
     episodes (cleared, then came back) needs a memory of recently-cleared alarms this board does not
     have, so the field stays at the one the rule gave it rather than holding a figure nobody should
     act on.
+
+    Sight records never pass through here. An alarm's age is evidence about a condition that is
+    still true; a lost input's age is a fact the source itself reports, recomputed at every fold, so
+    carrying it forward would freeze the one number that has to move.
     """
     held = {alarm.alarm_id: alarm for alarm in previous}
     merged = []
@@ -409,33 +557,26 @@ class LiveBoard:
         #: The last answer each source gave, and the field names it said it was missing. Held here
         #: because they are the board's own memory rather than a fact about the stack: no source
         #: knows about the others, and only the thing folding them together can say which source a
-        #: silence belongs to. See :meth:`source_alarms`.
+        #: silence belongs to. See :meth:`sight`.
         self.readings: dict[str, Reading] = {}
         self.missing: dict[str, tuple[str, ...]] = {}
+        #: When this board began polling, on its own clock. Some sources are allowed a grace period
+        #: before their silence is treated as a loss, and that has to be measured from something the
+        #: board owns rather than from a wall clock the test suite advances by hand.
+        self.started_at = clock()
 
-    def source_alarms(self, at: float) -> tuple[Alarm, ...]:
-        """What the board can say about its own sight, across every source it polls.
+    def sight(self, at: float) -> tuple[SourceSight, ...]:
+        """What the board can see of every source it polls, recomputed whole on each fold.
 
-        Derived from the last reading of *each* source and not from the one being folded, which is
-        the difference between a one-source board that works and a two-source board that thrashes.
-        `merge_alarms` drops whatever the new list omits -- that is how an alarm gets cleared -- so
-        a question asked as "what is wrong, given this reading" answers completely about the proxy
-        and not at all about the host, and the host's alarm was therefore cleared and re-raised on
-        every alternate poll. Each re-raise resets `first_seen`, so the age the card prints changed
-        every second and an idle board with two sources never stopped repainting.
+        Derived from the last reading of *each* source, not from the one being folded, and rebuilt
+        rather than merged. An earlier revision asked "what is wrong, given this reading" and merged
+        the answer into the alarm list, so on a two-source board each poll cleared the other
+        source's condition and re-raised it a second later; every re-raise reset the age the widget
+        printed and an idle board never stopped repainting. Recomputing the whole list is
+        idempotent, so the same poll twice changes nothing on screen.
         """
-        out = list(unavailable_alarms(tuple(self.readings.values()), at=at))
-        for source, names in self.missing.items():
-            # A source that did not answer has said nothing about which fields it omits, and its
-            # blindness is already an alarm above. Saying both would be two rows about one problem.
-            reading = self.readings.get(source)
-            if reading is None or not reading.ok:
-                continue
-            out.extend(Alarm(alarm_id=f"missing-{name}", severity="warn",
-                             text=f"the report did not carry {name}", first_seen=at,
-                             label="incomplete report")
-                       for name in names if name not in OPTIONAL_MISSING)
-        return tuple(out)
+        return source_sight(tuple(self.readings.values()), self.missing, at=at,
+                            since=self.started_at)
 
     def apply(self, reading: Reading) -> str:
         """Fold one reading in. Returns the reach of the change, in the loop's own vocabulary.
@@ -459,8 +600,10 @@ class LiveBoard:
             # and merged the blindness into that, so every failed poll reset the age of the very
             # alarm it was raising. `first_seen` is the figure the card prints.
             self.model = self.model.merged(
-                alarms=merge_alarms(self.model.alarms,
-                                    alarms_for(self.model) + self.source_alarms(at), at=at))
+                alarms=merge_alarms(self.model.alarms, alarms_for(self.model), at=at),
+                # Sight is refreshed even on a failed poll, because a source going quiet is exactly
+                # when the other widgets need to be told their figures have no live input.
+                sight=self.sight(at))
             self.renditions += 1
             return "paint"
 
@@ -471,14 +614,15 @@ class LiveBoard:
             self.missing[reading.source] = missing
 
         self.model = self.model.merged(
-            # `before.alarms`, not `self.model.alarms`: the proxy fold clears the board's derived
-            # alarms on its way out -- it must not lose a different source's, and re-deriving its
-            # own from scratch is how it avoids that -- so merging against the cleared list would
-            # reset every `first_seen` once a second. That churn was not only a wrong age on the
-            # card: an alarm whose identity tuple differs each poll makes an unchanged board repaint
-            # forever, which is the property `tests/test_ui_idle.py` exists to hold.
-            alarms=merge_alarms(before.alarms,
-                                alarms_for(self.model) + self.source_alarms(at), at=at))
+            # `before.alarms`, not `self.model.alarms`: the proxy fold clears the alarms field on
+            # its way out, so merging against the cleared list would reset every `first_seen` once a
+            # second. That churn was never only a wrong age on the card -- an alarm whose identity
+            # tuple differs each poll makes an unchanged board repaint forever, which is the
+            # property `tests/test_ui_idle.py` exists to hold. Sight no longer travels through here
+            # at all; it has its own field, which is what lets a missing input be shown as a gap in
+            # the widget it belongs to instead of as a condition competing for the red tier.
+            alarms=merge_alarms(before.alarms, alarms_for(self.model), at=at),
+            sight=self.sight(at))
         # Only the poll that carries pool figures advances the plot. A session or Compose reading
         # answers a different question, and letting it append a sample would claim a fresh
         # reading of an allowance nobody was just asked about -- and repaint the frame to show it.

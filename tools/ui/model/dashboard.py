@@ -265,6 +265,12 @@ class Alarm:
     #: that builds its own prose out of an identifier is one rename away from showing the operator
     #: a field name.
     label: str = ""
+    #: A compact restatement of `text`, for the width a card cannot give a sentence. Rules are
+    #: written at reading length and the ALARMS card is 26 columns wide at the board's support
+    #: floor, so without a second phrasing the evidence is clipped mid-word -- `no counter on this
+    #: board is com`. Empty means the rule has one phrasing and the card clips it, which is a defect
+    #: in the rule.
+    short: str = ""
     count: int = 1
     acknowledged: bool = False
 
@@ -308,6 +314,58 @@ class SessionFacts:
     #: the board's own clock started when the board started, and presenting that as the session's
     #: uptime would be a number that is wrong in a way nobody can see.
     uptime_seconds: float | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class SourceSight:
+    """Whether the board can still see one source -- the board's condition, not the stack's.
+
+    This existed as an `Alarm` and it should not have been one. "The proxy is not answering" and
+    "the in-flight allowance is 91% reserved" are different kinds of statement: the second is
+    something wrong with your workload, and the first is a reason to distrust the number in the
+    second. Putting them in one list meant a missing input consumed the red tier, so the severity
+    the operator acts on was competing with a state of the interface, and a board that could not see
+    anything still claimed there was nothing wrong with the stack -- which is the same page with the
+    meanings reversed.
+
+    So it is a fact on the model, consumed by the widgets whose figures depend on it: they say what
+    they can no longer show, the ALARMS count stays a count of workload conditions, and the modal
+    lists what the board is missing under a heading that does not say "alarm".
+
+    `state` is `ok`, `stale` or `silent`; `incomplete` is carried in `missing` alongside any of
+    them, because a source can answer and still not carry a field. `detail` is the internal reason,
+    shown only where the operator went looking for it.
+    """
+
+    source: str
+    state: str
+    #: The noun an aggregate line uses -- "live figures", "stack status". Never derived from the
+    #: source key, because `host` is not a symptom.
+    noun: str = ""
+    #: What a dependent widget says about itself, short enough to sit in a 26-column card beside the
+    #: content it is qualifying: "no live figures".
+    lost: str = ""
+    #: The same loss in a full sentence, for the modal, where there is room to say what is affected.
+    lost_long: str = ""
+    #: How the modal says "old" for this source, since a proxy answer and a container list age
+    #: differently in the operator's head: "last answered" against "last refreshed".
+    aged: str = "last answered"
+    #: Two or three words for the affected card's title strip: "no data", "45s old". A marker rather
+    #: than a sentence because one lost source feeds four cards, and a sentence repeated four times
+    #: on one screen reads as a rendering fault. Built where the other phrasings are built so the
+    #: card never has to invent vocabulary of its own.
+    marker: str = ""
+    #: Seconds since the reading this record describes was taken, measured at the fold. A source
+    #: that did not answer reads 0, because the age of an attempt is not the age of an answer, and
+    #: the board has no record of when the last good one landed.
+    age_seconds: float = 0.0
+    detail: str = ""
+    missing: tuple[str, ...] = ()
+
+    @property
+    def degraded(self) -> bool:
+        """Anything short of a fresh, complete answer."""
+        return self.state != "ok" or bool(self.missing)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -376,6 +434,12 @@ class DashboardModel:
     #: across polls rather than cleared by them, because the collector reports an answer only in the
     #: cycle that drained the request and absence is not a retraction.
     host_actions: tuple = ()
+    #: The board's own sight, one record per source it has polled, derived by the fold rather than
+    #: reported by anything. Healthy sources are included: a list of problems cannot tell "this
+    #: figure is current" from "this figure is old" from "there is no figure", and the widgets that
+    #: mark their own titles have to be able to tell those three apart. A source missing from this
+    #: tuple was never polled at all, which is a fourth state and also not a reassurance.
+    sight: tuple = ()
     #: The board's own recent history, oldest first. Appended by the fold, never by a source: a
     #: source answers "what is true", and only the loop knows *when* it last asked.
     samples: tuple[Sample, ...] = ()

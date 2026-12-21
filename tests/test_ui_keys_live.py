@@ -395,20 +395,30 @@ class TheLiveBoardReactsToTheReport(KeysReachTheApp):
         self.assertLess(len(quiet), 256,
                         f"the idle board wrote {len(quiet)} bytes; it should write none")
 
-    def test_a_report_that_vanishes_alarms_and_keeps_the_last_numbers(self):
-        """The alarm has to reach the screen, not just the model.
+    def test_a_report_that_vanishes_is_said_on_the_cards_and_keeps_the_last_numbers(self):
+        """The board's own blindness has to reach the screen, not just the model.
 
         A derived condition nobody renders is a private diary entry, and this is the failure the
-        card exists for: the file the board reads disappears, which is the one state where an
+        cards exist for: the file the board reads disappears, which is the one state where an
         idle-looking dashboard is actively lying about an idle stack.
+
+        It no longer arrives as an alarm. The cards that read the vanished source mark themselves,
+        the ALARMS card states the gap under its own heading, and the count on that card stays what
+        it was, because nothing about the operator's workload changed.
         """
         self.assertIn(FIRST, self.plain)
         self.report.unlink()
         self.wait_idle(2.0)
         full = self.press("\x0c", wait=1.5)
         self.assertNotIn("0 / 0", full, "a missing file was rendered as an empty pool")
-        self.assertIn("no report yet", full, "the board went blind quietly")
-        self.assertIn("ALARMS  1", full, "the alarm never reached the card")
+        # Each card names its own loss rather than one shared sentence being painted four times: at
+        # this width the mark is the two-word form, and the words that explain it appear once.
+        self.assertIn("CAPACITY  ·  no data", full, "the card went stale quietly")
+        self.assertIn("LANES  ·  no data", full, "only one card noticed the source was gone")
+        self.assertIn("data sources: no live figures", full,
+                      "nothing on the board said which input the marks are about")
+        self.assertNotIn("no report yet", full, "the internal error string reached the card")
+        self.assertIn("ALARMS  none", full, "a lost input was counted as the operator's problem")
 
 
 class WhenTheBoardHasNoTerminal(unittest.TestCase):

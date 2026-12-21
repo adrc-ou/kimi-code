@@ -18,6 +18,7 @@ does not drop the keys the panel did not touch.
 """
 
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -36,7 +37,7 @@ from ui.app.overlay import Overlay, UIState, dispatch  # noqa: E402
 from ui.glyph.tier import NF_G, PLAIN_G  # noqa: E402
 from ui.model.dashboard import DashboardModel, Event, PoolFacts  # noqa: E402
 from ui.shell import keymap  # noqa: E402
-from ui.widget.overlay import MAX_OVERLAY_ROWS  # noqa: E402
+from ui.widget.overlay import TAIL, interior  # noqa: E402
 
 
 def props():
@@ -55,7 +56,12 @@ class ViewsShowWhatTheBoardKnows(unittest.TestCase):
         p = props()
         lines = texts(self.views["requests"].rows(p, None, UIState()))
         self.assertIn("lane", lines[0])
-        for row in p.requests[:MAX_OVERLAY_ROWS]:
+        # Every row, not the first eight. A modal sized to the board has room for the whole table on
+        # any terminal the board supports, so "the view shows what the card showed" now means all of
+        # it -- and the count is asserted too, because a view that quietly listed three of nine
+        # would still satisfy the loop above.
+        self.assertEqual(len(lines) - 1, len(p.requests))
+        for row in p.requests:
             self.assertTrue(any(row[1] in line for line in lines[1:]),
                             f"{row[1]} is on the card and not in its view")
 
@@ -140,18 +146,109 @@ class PanelsStayInsideTheirRegion(unittest.TestCase):
         self.assertIn("[q]", footer[0])
 
     def test_a_long_view_counts_what_it_could_not_show(self):
+        """The tail count has to be arithmetically right, whatever the region's height became.
+
+        Derived from the frame rather than from a constant, because the budget is now the modal's
+        own geometry: pinning a row count here would re-import the fixed ceiling this change
+        removed.
+        """
+        total = 200
         long_view = board_views._SimpleView(
             "long", ("long", "long", "long"), "#ffffff",
-            lambda p, m, s: [(f"row {n}", "#ffffff") for n in range(MAX_OVERLAY_ROWS + 5)])
-        cv = board.draw_board(160, 48, NF_G, view=long_view, state=UIState(), p=props())
-        out = cv.plain()
-        total = MAX_OVERLAY_ROWS + 5
-        shown = MAX_OVERLAY_ROWS - 1              # the tail line spends one of the budget's rows
-        hidden = total - shown
-        self.assertIn(f"+{hidden}more", out.replace(" ", ""),
-                      "the panel did not count what it dropped")
-        self.assertIn(f"row {shown - 1}", out, "the panel stopped short of its own budget")
-        self.assertNotIn(f"row {shown}", out, "the panel drew a row past the count it claimed")
+            lambda p, m, s, width=None: [(f"row {n}", "#ffffff") for n in range(total)])
+        out = board.draw_board(160, 48, NF_G, view=long_view, state=UIState(), p=props()).plain()
+        shown = max(int(n) for n in re.findall(r"row (\d+)", out)) + 1
+        self.assertIn(f"+{total - shown} {TAIL}", out,
+                      "the modal did not count what it dropped, or counted wrong")
+        self.assertNotIn(f"row {shown}", out, "the modal drew a row past the count it claimed")
+        # The point of the change, asserted: a detail view is no longer capped at a tooltip's
+        # height.
+        self.assertGreater(shown, 8, "the modal still stops at the old eight-row ceiling")
+
+
+class TheModalTakesTheBoard(unittest.TestCase):
+    """The drill-down occludes the widgets and keeps the chrome, and looks like a widget doing it.
+
+    The earlier behaviour was a content-sized panel bottom-anchored inside the card grid, drawn with
+    a plainer border and a lower-case title than every card. On screen that read as a rendering
+    fault: a pink box overlapping STACK, unrecognisable as either a card or a dialog. These assert
+    the four properties that make it read as a modal instead.
+    """
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.store = board_views.TerminalStore(Path(self.directory.name))
+        self.views = board_views.build_views(self.store)
+        self.state = UIState()
+        self.state.terminal = self.store.load()
+
+    def frame(self, name, width=160, height=48, g=NF_G):
+        view = self.views[name]
+        cv = board.draw_board(width, height, g, view=view, state=self.state, p=props())
+        return cv, view
+
+    def test_every_card_is_covered(self):
+        for name in ("alarms", "requests", "stack", "logs"):
+            with self.subTest(view=name):
+                plain = props()
+                cards = board.draw_board(160, 48, NF_G, p=plain).plain()
+                covered = [title for title in ("CAPACITY", "THROUGHPUT", "LANES", "MODULES")
+                           if title in cards]
+                _cv, _v = None, None
+                out = self.frame(name)[0].plain()
+                for title in covered:
+                    self.assertNotIn(title, out,
+                                     f"{name} left {title} showing through: not a modal")
+
+    def test_the_header_and_the_legend_survive_it(self):
+        out = self.frame("alarms")[0].plain()
+        self.assertIn("Kimi Harness", out, "the modal covered the header")
+        self.assertIn("[q]", out, "the modal covered the legend: no visible way out")
+
+    def test_its_title_is_in_the_same_register_as_a_cards(self):
+        cv, view = self.frame("alarms")
+        head = cv.plain().split("\n")
+        title_row = next((line for line in head
+                          if view.title[0].upper() in line.upper() and "ALARM" in line.upper()), "")
+        self.assertTrue(title_row, f"no modal title row found; head was {head[:3]}")
+        # The mark and the accent tab are what make it a card-family widget rather than a bordered
+        # box.
+        g = NF_G
+        self.assertIn(g[view.mark], title_row, "the modal title carries no glyph mark")
+
+    def test_the_foot_names_both_keys_that_leave(self):
+        out = self.frame("alarms")[0].plain()
+        self.assertTrue(any("esc or a to close" in line for line in out.split("\n")),
+                        "the modal named only Escape, not the key the operator had just pressed")
+
+    def test_the_interior_is_what_the_modal_occupies(self):
+        # The region comes from the plan, so a drain banner must push the modal down rather than
+        # have the modal overlap it.
+        m = {"header": 1, "banner": 1, "ticker": 1, "footer": 2}
+        x, y, w, h = interior(m, 160, 48)
+        self.assertEqual((x, y), (1, 2), "the modal started above the banner")
+        self.assertEqual(y + h, 48 - 3, "the modal reached into the ticker or the legend")
+
+    def test_the_same_key_closes_the_view_it_opened(self):
+        from ui.app.overlay import dispatch
+
+        state = UIState()
+        dispatch(state, "alarms", views=self.views)
+        self.assertTrue(state.overlays.showing)
+        dispatch(state, "alarms", views=self.views)
+        self.assertFalse(state.overlays.showing, "pressing the key again stacked a second copy")
+
+    def test_a_different_key_still_stacks(self):
+        """Toggling is per-view. Closing the alarms modal by pressing `a` must not be a general
+        behaviour that eats the first press of the next key."""
+        from ui.app.overlay import dispatch
+
+        state = UIState()
+        dispatch(state, "alarms", views=self.views)
+        dispatch(state, "stack", views=self.views)
+        self.assertEqual(len(state.overlays.stack), 2,
+                         [o.name for o in state.overlays.stack])
 
 
 class SettingsWrites(unittest.TestCase):
@@ -225,8 +322,7 @@ class TheKeysReachTheirViews(unittest.TestCase):
         """A key the footer prints must do something.
 
         `quit` is a two-press ladder, `shell` hands the terminal to a child, and `drain` is a mode
-        --
-        none of them opens a panel, and the assertion would be wrong if they did.
+        -- none of them opens a panel, and the assertion would be wrong if they did.
         """
         dead = []
         for binding in keymap.DASHBOARD:

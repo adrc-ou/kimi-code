@@ -225,7 +225,9 @@ throughput, in-flight requests, lanes, the container roll-up and alarms, redrawi
 counters move. `q` twice stops the harness and returns you to your shell — the same teardown Ctrl-C
 used to do, now with a confirmation, because the key that leaves the screen also stops your session.
 `?` lists every key, and `,` opens Settings, where the Nerd Font choice is remembered between launches
-(it defaults to off, and the glyph change applies on the next frame). Container output goes to
+(it defaults to off, and the glyph change applies on the next frame). Any key that names a widget —
+`a` for alarms, `r` for in-flight, `l` for logs, and the rest — opens a full-screen detail view over
+the widgets; press the same key again, or `esc`, to come back. Container output goes to
 `compose.log` under the instance runtime directory instead of to your terminal, and `[l]` on the board
 asks the host for any container's recent log. Kimi's own banner line, which carries the session token,
 is no longer streamed anywhere: the board's footer shows the session URL without it, and

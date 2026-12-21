@@ -30,6 +30,7 @@ from ui.flow.scale import *  # noqa: F401,F403
 from ui.glyph.tier import *  # noqa: F401,F403
 from ui.glyph.width import *  # noqa: F401,F403
 from ui.grid.canvas import *  # noqa: F401,F403
+from ui.model.dashboard import *  # noqa: F401,F403
 from ui.widget.calm import *  # noqa: F401,F403
 from ui.widget.chart import *  # noqa: F401,F403
 from ui.widget.mark import *  # noqa: F401,F403
@@ -76,13 +77,34 @@ def resize_ladder(rows_step=2, cols_step=7):
     hide between two of them. The step sizes are the only reason the suite samples it:
     a coarser sweep still covers every band-height transition, because a band changes
     size one row at a time.
+
+    `blind` walks the same ladder a second time with a lost input on the model. It is a
+    geometry state of its own -- a card that marks its title is a card with a longer title, and
+    the ALARMS card gains a row it only reserves when it can afford one -- and the state an
+    operator meets during an outage is exactly the one a layout bug would want to hide in.
     """
     for tier, g in (("nerd", NF_G), ("plain", PLAIN_G)):
         for rows in range(6, 64, rows_step):
             for cols in range(20, 240, cols_step):
                 for dr in (False, True):
                     for quiet in (False, True):
-                        yield tier, cols, rows, dr, g, quiet
+                        for blind in (False, True):
+                            yield tier, cols, rows, dr, g, quiet, blind
+
+
+#: The sight a blinded board is drawn with: one source not answering, one gone quiet. Both states
+#: at once, because the ranking between them is a rule that only a frame can prove.
+BLIND_SIGHT = (
+    SourceSight(source="proxy", state="silent", noun="live figures",
+                lost="no live figures", marker="no data",
+                lost_long="the proxy is not answering, so no counter on this board is current",
+                detail="connection refused"),
+    SourceSight(source="host", state="stale", noun="stack status",
+                lost="last refreshed 45s ago", marker="45s old",
+                lost_long="containers, the session URL and the service checks come from the host, "
+                          "and nothing new has arrived from it",
+                age_seconds=45.0),
+)
 
 
 def ansi_round_trip(label, cv):
@@ -452,20 +474,27 @@ def _ansi():
 
 
 def _ladder(rows_step=2, cols_step=7):
-    """Every size on the ladder must paint without crossing a border or crashing."""
+    """Every size on the ladder must paint without crossing a border or crashing.
+
+    Drawn twice per size -- once seeing everything, once missing two inputs -- because a marker and
+    a reserved row are layout the healthy sweep never reaches.
+    """
     bad = []
-    for tier, cols, rows, dr, g, quiet in resize_ladder(rows_step, cols_step):
+    for tier, cols, rows, dr, g, quiet, blind in resize_ladder(rows_step, cols_step):
+        state = "blind" if blind else "sighted"
         try:
-            cv = draw_board(cols, rows, g, draining=dr, quiet=quiet)
+            props = (dataclasses.replace(props_from_fixtures(), sight=BLIND_SIGHT)
+                     if blind else None)
+            cv = draw_board(cols, rows, g, draining=dr, quiet=quiet, p=props)
         except Exception as exc:                        # a resize must never crash
-            bad.append(f"{tier} {cols}x{rows} dr={dr} quiet={quiet}: "
+            bad.append(f"{tier} {cols}x{rows} dr={dr} quiet={quiet} {state}: "
                    f"{type(exc).__name__}: {exc}")
             continue
         if cv.overflow:
-            bad.append(f"{tier} {cols}x{rows} dr={dr} quiet={quiet}: "
+            bad.append(f"{tier} {cols}x{rows} dr={dr} quiet={quiet} {state}: "
                        f"{len(cv.overflow)} draws outside their card, first {cv.overflow[0]}")
         if cv.collide:
-            bad.append(f"{tier} {cols}x{rows} dr={dr} quiet={quiet}: "
+            bad.append(f"{tier} {cols}x{rows} dr={dr} quiet={quiet} {state}: "
                        f"{len(cv.collide)} overwrites, first {cv.collide[0]}")
     return bad
 

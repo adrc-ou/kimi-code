@@ -160,7 +160,14 @@ class AHostSnapshotArrives(unittest.TestCase):
 
         board = live.LiveBoard(())
         board.apply(self.source({"problems": ["compose ps exited 1"]}).read())
-        self.assertIn("missing-host:compose ps exited 1", {a.alarm_id for a in board.model.alarms})
+        # The problems ride on the board's own sight, not on the operator's alarm list: a host that
+        # could not run `compose ps` has told us something about the collector, and the STACK card
+        # says so beside the containers it did get. Nothing about the workload is being claimed.
+        sight, = [s for s in board.model.sight if s.degraded]
+        self.assertEqual((sight.source, sight.state, sight.marker), ("host", "ok", "partial"))
+        self.assertIn("compose ps exited 1", ", ".join(sight.missing),
+                      "the host's own words were dropped on the way to the model")
+        self.assertEqual(board.model.alarms, ())
 
     def test_its_source_name_is_one_the_fold_knows(self):
         from ui.app import live
@@ -311,12 +318,12 @@ class TheServiceCheckRowSaysWhatRan(unittest.TestCase):
     def test_both_verdicts_appear_when_both_were_reported(self):
         out = self.frame(service_check_full_age_seconds=2460.0,
                          service_check_quick_age_seconds=7980.0)
-        self.assertIn("full tool pass 41m ago", out)
-        self.assertIn("quick 2h 13m ago", out)
+        self.assertIn("full tool pass 41m0s ago", out)
+        self.assertIn("quick 2h13m ago", out)
 
     def test_an_unreported_check_is_not_invented(self):
         out = self.frame(service_check_full_age_seconds=90.0)
-        self.assertIn("full tool pass 1m ago", out,
+        self.assertIn("full tool pass 1m30s ago", out,
                       "the reported age did not reach the card at its widest rung")
         self.assertNotIn("quick tool pass", out, "a check nobody ran was given an age")
 

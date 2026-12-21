@@ -20,9 +20,11 @@ session, and it is the reason the snapshot is written to the container's tmpfs r
 directory that outlives the launch.
 """
 
+import contextlib
 import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -178,8 +180,9 @@ class TheLaunchersArgvCrossesIntact(unittest.TestCase):
         """Run `main` far enough to capture what it derived, then stop it dead.
 
         The spy calls `report` on the way out, because that argument is the reason this test exists:
-        `main` once passed a name nothing had defined, and the collector would have died on its first
-        cycle -- into a log file nobody was reading -- rather than anywhere a test could see it.
+        `main` once passed a name nothing had defined, and the collector would have died on its
+        first cycle -- into a log file nobody was reading -- rather than anywhere a test could see
+        it.
         """
         captured = {}
 
@@ -351,6 +354,57 @@ class LogsAreFetchedForAServiceTheHostSaw(unittest.TestCase):
         out = snap.execute({"action": "logs", "id": "1", "service": "kimi-agent"}, ["dc"],
                            runner=self.fake())
         self.assertFalse(out["ok"])
+
+
+class TheLauncherWarmUpAnswersOneQuestion(unittest.TestCase):
+    """`--once` says whether the container *received* the snapshot, not whether a cycle ran.
+
+    `start.sh` runs one synchronous cycle before it hands the terminal to the board, so the first
+    frame has container facts in it instead of opening with an alarm about the board's own sight.
+    That only works if the launcher can tell success from failure, and every cycle "succeeds" by
+    this module's own rule -- a complaint is recorded and the loop continues, because a collector
+    that dies on a hiccup leaves a frozen STACK card with no reason on screen. So the exit status
+    carries the one thing the launcher needs and nothing else.
+    """
+
+    def working(self, argv, **kwargs):
+        joined = " ".join(argv)
+        if "ps --format json" in joined:
+            return completed('{"Service":"kimi-agent","State":"running","Health":"healthy"}\n')
+        return completed("  Local:    http://127.0.0.1:5494/\n")
+
+    def refusing(self, argv, **kwargs):
+        return completed("no such service", returncode=17)
+
+    def exit_status(self, runner, where):
+        import io
+        with contextlib.redirect_stderr(io.StringIO()):
+            return snap.main(["--runtime-dir", str(where), "--once"], runner=runner)
+
+    def test_a_delivered_warm_up_exits_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.exit_status(self.working, tmp), 0)
+
+    def test_a_warm_up_the_container_never_received_exits_nonzero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.exit_status(self.refusing, tmp), 1,
+                             "the launcher could not tell that nothing arrived")
+
+    def test_the_payload_carries_the_delivery_either_way(self):
+        # The board never reads this key and the fold ignores unknown ones; it exists so the process
+        # return value has something true to be derived from.
+        with tempfile.TemporaryDirectory() as tmp:
+            delivered = snap.cycle(["dc"], Path(tmp), runner=self.working)
+            self.assertIs(delivered["delivered"], True)
+            lost = snap.cycle(["dc"], Path(tmp), runner=self.refusing)
+            self.assertIs(lost["delivered"], False)
+
+    def test_a_cycle_that_raises_still_exits_as_a_failed_warm_up(self):
+        def boom(argv, **kwargs):
+            raise OSError("docker socket gone")
+        # `cycle` returns {} on any exception, and a missing key must not read as "delivered".
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.exit_status(boom, tmp), 1)
 
 
 class AWholeCycle(unittest.TestCase):

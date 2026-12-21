@@ -17,6 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
+from ui import units  # noqa: E402
 from ui.app import live  # noqa: E402
 from ui.model import dashboard  # noqa: E402
 from ui.source.base import STALE_AFTER, Reading, Source  # noqa: E402
@@ -129,20 +130,279 @@ class HistorySurvivesTheFold(unittest.TestCase):
         self.assertEqual([a.alarm_id for a in merged], ["b"])
         self.assertFalse(merged[0].acknowledged, "a different condition owes the operator again")
 
-    def test_a_source_that_stops_answering_becomes_an_alarm_about_the_board(self):
-        """Nothing in the model records a poll that produced no model."""
-        blind = live.unavailable_alarms(
-            (Reading(source="proxy", ok=False, error="no report yet"),), at=10.0)
-        self.assertEqual([(a.alarm_id, a.severity) for a in blind],
-                         [("source-proxy", "alarm")])
-        self.assertIn("no report yet", blind[0].text)
+    def test_a_source_that_stops_answering_is_a_fact_about_the_boards_sight(self):
+        """Nothing in the model records a poll that produced no model.
 
-    def test_a_reading_that_ages_out_is_warned_about_not_left_on_screen_as_current(self):
+        This used to raise an alarm, which put "the proxy is down" in the same red tier as "your
+        allowance is nearly gone" and made the ALARMS count mean two things at once. It is now a
+        record the widgets read directly, and the count stays a count of the operator's own trouble.
+        """
+        sight = live.source_sight(
+            (Reading(source="proxy", ok=False, error="no report yet"),), {}, at=10.0)
+        self.assertEqual([(r.source, r.state) for r in sight], [("proxy", "silent")])
+        # The card sentence is for an operator: what is lost, not which internal part is missing.
+        # The reason is still there, one field down, for the modal that shows it on its own line.
+        self.assertIn("proxy", sight[0].lost_long)
+        self.assertEqual(sight[0].detail, "no report yet")
+        self.assertTrue(sight[0].noun, "a degraded source with no noun cannot be named on a card")
+        self.assertTrue(sight[0].marker, "a degraded source with no marker leaves its card silent")
+
+    def test_a_reading_that_ages_out_is_marked_rather_than_shown_as_current(self):
         old = Reading(source="proxy", ok=True, value={}, taken_at=0.0)
-        fresh = live.unavailable_alarms((old,), at=1.0)
-        aged = live.unavailable_alarms((old,), at=STALE_AFTER + 5.0)
-        self.assertEqual(fresh, ())
-        self.assertEqual([(a.alarm_id, a.severity) for a in aged], [("stale-proxy", "warn")])
+        fresh = live.source_sight((old,), {}, at=1.0)
+        aged = live.source_sight((old,), {}, at=STALE_AFTER + 5.0)
+        self.assertEqual([(r.source, r.state) for r in fresh], [("proxy", "ok")])
+        self.assertFalse(fresh[0].degraded, "a fresh answer is not a gap in the board's sight")
+        self.assertEqual([(r.source, r.state) for r in aged], [("proxy", "stale")])
+        self.assertTrue(aged[0].degraded)
+        self.assertIn(units.duration(STALE_AFTER + 5.0), aged[0].marker,
+                      "the age is the fact the operator acts on, so the mark has to carry it")
+
+
+class EveryAlarmHasAShortForm(unittest.TestCase):
+    """A rule that carries one sentence is a rule that clips mid-word at 80 columns.
+
+    The ALARMS card is 26 columns wide at the board's support floor. Live alarms used to arrive as
+    the same string three times, so the card's phrasing ladder had nothing to fall back to and "no
+    counter on this board is coming from the proxy any more" was cut at "is com". Each rule and each
+    source now states both forms, and this asserts it structurally -- a new rule that forgets one
+    fails here rather than on someone's narrow terminal.
+    """
+
+    def test_every_rule_offers_two_phrasings(self):
+        for rule in live.RULES:
+            with self.subTest(rule=rule.alarm_id):
+                self.assertIsNotNone(rule.short, f"{rule.alarm_id} has no short form")
+                self.assertTrue(callable(rule.short))
+
+    def test_the_short_form_is_actually_shorter(self):
+        model = model_with(330_000).merged(services=(
+            dashboard.ServiceFacts(name="policy", state="failed"),))
+        alarms = live.alarms_for(model)
+        self.assertTrue(alarms, "no rule fired, so this test would have proved nothing")
+        for alarm in alarms:
+            with self.subTest(alarm=alarm.alarm_id):
+                self.assertLess(len(alarm.short), len(alarm.text),
+                                f"{alarm.alarm_id}: the second phrasing is no shorter")
+
+    def test_every_source_the_board_polls_states_every_phrase_sight_needs(self):
+        """The table is the whole vocabulary, so a gap in it is a card that cannot speak.
+
+        A sight record is read in three registers -- a two-word title marker, one line on the ALARMS
+        card, and a sentence in the modal -- and a source whose table entry is missing one of them
+        would render `CAPACITY  ·  ` with nothing after the dot. Asserting the keys structurally is
+        what lets a new source be added by adding a row.
+        """
+        needed = ("label", "lost", "lost_long", "stale", "stale_long", "marker", "grace")
+        for name, meaning in live.SOURCE_MEANING.items():
+            with self.subTest(source=name):
+                for key in needed:
+                    self.assertIn(key, meaning, f"{name} has no {key!r}")
+                    self.assertTrue(str(meaning[key]), f"{name}'s {key!r} is empty")
+                silent = live.source_sight(
+                    (Reading(source=name, ok=False, error="x"),), {}, at=999.0)
+                self.assertEqual(silent[0].marker, meaning["marker"])
+                self.assertLess(len(silent[0].marker), len(silent[0].lost_long),
+                                f"{name}: the title mark is no shorter than the modal sentence")
+
+    def test_the_unknown_source_row_is_not_an_exception(self):
+        """A source added to the loop without a table row still has to be describable."""
+        for key in ("label", "lost", "lost_long", "stale", "stale_long", "marker", "grace"):
+            self.assertTrue(str(live.UNKNOWN_SOURCE[key]), f"UNKNOWN_SOURCE.{key} is empty")
+
+    def test_the_card_shows_the_short_form_and_the_modal_the_full_one(self):
+        """Measured by rendering, because the card's width is the layout's answer, not a constant.
+
+        At the board's support floor the ALARMS card is a few columns narrower than its own minimum,
+        and a guessed character count would have been wrong the first time the grid moved.
+        """
+        import dataclasses
+
+        from board import cards as board_mod
+        from board import views as views_mod
+        from ui.app.overlay import UIState
+        from ui.glyph.tier import PLAIN_G
+
+        # `alarm_rows` reads the model's alarms, and a bare model has none: rules fire in the fold.
+        model = model_with(330_000).merged(alarms=live.alarms_for(model_with(330_000)))
+        self.assertTrue(model.alarms, "no rule fired, so this test would prove nothing")
+        ladder = board_mod.alarm_rows(model, at=0.0)[0][1]
+        self.assertEqual(len(ladder), 2, "the ladder holds both phrasings, not one repeated")
+        self.assertGreater(len(ladder[0]), len(ladder[-1]))
+
+        props = dataclasses.replace(board_mod.props_from_fixtures(),
+                                    alarms=board_mod.alarm_rows(model, at=0.0))
+        narrow = board_mod.draw_board(104, 30, PLAIN_G, p=props).plain()
+        self.assertIn(ladder[-1], narrow, "the narrow card did not fall back to the short phrasing")
+        modal = views_mod.build_views(None)["alarms"].rows(props, model, UIState())
+        self.assertIn(ladder[0], modal[0][0], "the modal lost the full sentence")
+
+
+    def test_the_modal_picks_its_rung_from_the_room_it_was_given(self):
+        """The view only ever took rung [0], so the short form existed and was never used there.
+
+        The card had been choosing by width all along; the modal fitted the same line into a
+        narrower space and clipped it. `rows()` therefore now receives the width the modal will draw
+        at -- a view cannot pick a phrasing without knowing its room, and guessing was how
+        the clip got in.
+        """
+        import dataclasses
+
+        from board import cards as board_mod
+        from board import views as views_mod
+        from ui.app.overlay import UIState
+
+        fired = model_with(330_000)
+        model = fired.merged(alarms=live.alarms_for(fired))
+        props = dataclasses.replace(board_mod.props_from_fixtures(),
+                                    alarms=board_mod.alarm_rows(model, at=0.0))
+        view = views_mod.build_views(None)["alarms"]
+        long, short = board_mod.alarm_rows(model, at=0.0)[0][1]
+        wide, = [t for t, _i in view.rows(props, model, UIState(), width=120)]
+        narrow, = [t for t, _i in view.rows(props, model, UIState(), width=52)]
+        self.assertIn(long, wide, "the wide modal dropped the full sentence")
+        self.assertNotIn(long, narrow, "the narrow modal clipped the full sentence")
+        self.assertIn(short, narrow, "the narrow modal did not fall back to the short phrasing")
+
+    def test_a_rule_without_a_short_form_still_paints_rather_than_crashing(self):
+        """The field is optional in the type, so the card has to survive its absence."""
+        import dataclasses
+
+        model = model_with(1)
+        lone = dashboard.Alarm(alarm_id="bare", severity="warn", text="one sentence only",
+                               first_seen=0.0, label="bare rule")
+        from board import cards as board_mod
+        rows = board_mod.alarm_rows(dataclasses.replace(model, alarms=(lone,)), at=0.0)
+        self.assertEqual(rows[0][1], ("one sentence only",),
+                         "a missing short form must not invent a rung or drop the row")
+
+
+class WhatTheBoardSaysWhenItCannotHearAnything(unittest.TestCase):
+    """A statement about the board's own sight has to read well to someone who wrote none of it.
+
+    The row an operator got was `source host   host: the host collector has not run yet`. Both
+    halves are internal vocabulary: `source host` is an alarm id with the hyphen replaced, and the
+    "host collector" is a process the operator has never been told exists. It also named no symptom,
+    so there was nothing to act on. It is not an alarm any more, and the same properties are
+    asserted on the sight record instead.
+    """
+
+    def reading(self, source="host", ok=False, error="the host collector has not run yet", **over):
+        return Reading(source=source, ok=ok, error=error, **over)
+
+    def prose(self, record) -> str:
+        """Every field of a sight record a human can end up reading, lowered for one check."""
+        return " ".join((record.noun, record.lost, record.lost_long, record.marker,
+                         record.aged)).lower()
+
+    def test_no_internal_component_name_reaches_the_sentence(self):
+        for source in live.SOURCE_MEANING:
+            with self.subTest(source=source):
+                silent, = live.source_sight((self.reading(source),), {}, at=999.0)
+                aged, = live.source_sight(
+                    (self.reading(source, ok=True, value={}, taken_at=0.0),), {}, at=999.0)
+                for record in (silent, aged):
+                    for internal in ("collector", "source", "host:", "snapshot", "compose", "json"):
+                        self.assertNotIn(internal, self.prose(record),
+                                         f"{source} leaked {internal!r} into prose")
+
+    def test_the_noun_names_the_effect_and_never_the_id(self):
+        sight, = live.source_sight((self.reading("mystery"),), {}, at=999.0)
+        self.assertEqual(sight.noun, live.UNKNOWN_SOURCE["label"])
+        self.assertNotIn("mystery", self.prose(sight),
+                         "an unknown source was named by its key instead of its effect")
+
+    def test_the_technical_reason_survives_for_whoever_has_to_debug_it(self):
+        sight, = live.source_sight((self.reading(),), {}, at=999.0)
+        self.assertEqual(sight.detail, "the host collector has not run yet")
+
+    def test_a_source_silent_since_before_the_grace_is_not_reported_as_lost(self):
+        """Every launch opened with one; a complaint that always fires is one nobody reads."""
+        r = (self.reading(),)
+        self.assertFalse(live.source_sight(r, {}, at=0.0, since=0.0)[0].degraded,
+                         "the board declared itself broken seconds after starting")
+        self.assertEqual([s for s in live.source_sight(r, {}, at=24.9, since=0.0) if s.degraded],
+                         [])
+        self.assertEqual(len([s for s in live.source_sight(r, {}, at=26.0, since=0.0)
+                              if s.degraded]), 1,
+                         "grace never ends: a dead collector would go unreported forever")
+
+    def test_the_reason_is_carried_through_the_grace_that_suppresses_it(self):
+        """A modal opened in the first seconds of a launch still has something true to say."""
+        held, = live.source_sight((self.reading(),), {}, at=0.0, since=0.0)
+        self.assertEqual(held.state, "ok")
+        self.assertEqual(held.detail, "the host collector has not run yet")
+
+    def test_the_proxy_gets_no_grace_because_it_is_reachable_from_the_first_frame(self):
+        """The grace is for the source that rides a slow cycle, not an excuse for every silence."""
+        r = (self.reading("proxy", error="no report yet"),)
+        self.assertEqual(live.source_sight(r, {}, at=0.0, since=0.0)[0].state, "silent")
+
+    def test_a_silent_source_is_never_reported_as_a_missing_field(self):
+        """One gap, one voice: `not answering` and `answered without X` are different sentences."""
+        sight, = live.source_sight((self.reading(),), {"host": ["inflight"]}, at=999.0)
+        self.assertEqual(sight.state, "silent")
+        self.assertEqual(sight.missing, (), "the modal would have described one outage twice")
+
+    def test_the_live_board_hands_its_own_start_to_the_grace(self):
+        """The grace is measured from when this board began polling, not from the epoch.
+
+        A board that passed `since=None` would report every container source as lost for the whole
+        of its first cycle, which is the startup alarm this field exists to prevent; a board that
+        passed the reading's own timestamp would never expire the grace at all.
+        """
+        board = live.LiveBoard((), clock=lambda: 5.0)
+        board.apply(Reading(source="host", ok=False, error="the host collector has not run yet"))
+        held, = board.sight(5.0)
+        self.assertEqual(held.state, "ok", "a board that forgot its own start alarms at once")
+        later, = board.sight(5.0 + live.SOURCE_MEANING["host"]["grace"] + 1)
+        self.assertEqual(later.state, "silent", "the grace was a mute button, not a window")
+class AlarmDurationsUseTheOneLadder(unittest.TestCase):
+    """`held 270.2703822040057` was printed at an operator, and the number had no unit at all."""
+
+    def test_the_modal_formats_the_time_a_condition_has_held(self):
+        import dataclasses
+
+        from board import cards as board_mod
+        from board import views as views_mod
+        from ui.app.overlay import UIState
+
+        model = dashboard.DashboardModel(pool=dashboard.PoolFacts(budget=1, reserved=1),
+                                              lanes={}, alarms=(
+                dashboard.Alarm(alarm_id="pool-nearly-full", severity="warn", first_seen=0.0,
+                                label="in-flight pool", text="91% reserved"),),)
+        rows = views_mod.build_views(None)["alarms"].rows(
+            dataclasses.replace(board_mod.props_from_fixtures(),
+                                alarms=board_mod.alarm_rows(model, at=270.5)), model, UIState())
+        text = " ".join(line for line, _ink in rows)
+        self.assertIn("held 4m30s", text)
+        self.assertNotRegex(text, r"\d\.\d{4,}", "a raw float reached the modal again")
+
+    def test_the_internal_reason_is_a_separate_line_under_the_input_it_explains(self):
+        """The card states a loss in operator words; the modal adds the mechanism.
+
+        Retargeted when sight left the alarm list: the reason a source did not answer comes from the
+        poll, so it belongs to the record that carries the poll's outcome, and the line above it
+        stays the sentence a person reading the board can act on.
+        """
+        import dataclasses
+
+        from board import cards as board_mod
+        from board import views as views_mod
+        from ui.app.overlay import UIState
+
+        sight = (dashboard.SourceSight(
+            source="host", state="silent", noun="stack status", lost="no container status",
+            marker="no data", detail="the host collector has not run yet",
+            lost_long="containers, the session URL and the service checks are all read on the "
+                      "host, and none of it has arrived"),)
+        rows = views_mod.build_views(None)["alarms"].rows(
+            dataclasses.replace(board_mod.props_from_fixtures(), sight=sight), None, UIState())
+        text = [line for line, _ink in rows]
+        body = next(line for line in text if "read on the host" in line)
+        self.assertNotIn("collector", body, "the internal reason is still on the main line")
+        self.assertIn("technical: the host collector has not run yet",
+                      text[text.index(body) + 1], "the reason never reached the modal")
 
 
 class TheBoardFoldsALivePayload(unittest.TestCase):
@@ -178,16 +438,38 @@ class TheBoardFoldsALivePayload(unittest.TestCase):
         doc = self.report()
         del doc["inflight"]
         board.apply(Reading(source="proxy", ok=True, value=doc))
-        self.assertIn("missing-inflight", {a.alarm_id for a in board.model.alarms})
+        proxy, = [s for s in board.model.sight if s.source == "proxy"]
+        self.assertIn("inflight", proxy.missing)
+        self.assertTrue(proxy.degraded)
         self.assertEqual(board.model.active_count, 2, "the last known rows stay")
 
-    def test_a_dead_proxy_alarms_and_keeps_the_facts_it_last_gave(self):
+    def test_a_dead_proxy_marks_the_board_rather_than_the_workload(self):
+        """The figures it last gave stay on screen, and the board says they are no longer live."""
         board = live.LiveBoard(())
         board.apply(Reading(source="proxy", ok=True, value=self.report()))
         effect = board.apply(Reading(source="proxy", ok=False, error="connection refused"))
         self.assertEqual(effect, "paint")
-        self.assertIn("source-proxy", {a.alarm_id for a in board.model.alarms})
-        self.assertEqual(board.model.active_count, 2)
+        self.assertEqual(board.model.active_count, 2, "the facts outlive the source that gave them")
+        proxy, = [s for s in board.model.sight if s.source == "proxy"]
+        self.assertEqual((proxy.state, proxy.detail), ("silent", "connection refused"))
+
+    def test_a_lost_input_never_reaches_the_alarm_list(self):
+        """The count on the ALARMS card is the operator's trouble, and nothing else.
+
+        A board that alarms on its own wiring teaches the operator that `ALARMS 3` can mean "your
+        allowance is gone" or "the network hiccuped", which is a number nobody can act on. Both
+        halves are asserted from one fold: a proxy that died mid-session, and a rule that genuinely
+        holds.
+        """
+        board = live.LiveBoard(())
+        report = self.report()
+        board.apply(Reading(source="proxy", ok=True, value=report))
+        board.apply(Reading(source="proxy", ok=False, error="connection refused"))
+        self.assertEqual([a.alarm_id for a in board.model.alarms if "source" in a.alarm_id
+                          or "stale" in a.alarm_id or "missing" in a.alarm_id], [],
+                         f"sight leaked into alarms: {[a.alarm_id for a in board.model.alarms]}")
+        self.assertTrue([s for s in board.model.sight if s.degraded],
+                        "and the board stopped recording what it cannot see")
 
     def test_a_policy_drift_reply_reaches_the_alarm_the_operator_acts_on(self):
         doc = self.report()
@@ -344,11 +626,36 @@ class TheSessionFoldsAlongsideTheProxy(unittest.TestCase):
         self.assertEqual(board.model.session.agent_lane, "long")
 
     def test_an_unregistered_source_is_reported_not_swallowed(self):
+        """A poll nobody folds for is still a poll, and the board says it read it incompletely."""
         board = live.LiveBoard((), clock=lambda: 5.0)
         board.apply(Reading(source="thermostat", ok=True, value={}))
-        self.assertIn("missing-no-folder-for-thermostat",
-                      {a.alarm_id for a in board.model.alarms},
-                      "a source nobody folds for was accepted without saying so")
+        sight, = [s for s in board.model.sight if s.source == "thermostat"]
+        self.assertTrue(sight.degraded,
+                        "a source nobody folds for was accepted without saying so")
+        self.assertIn("thermostat", ", ".join(sight.missing))
+        self.assertEqual(sight.noun, live.UNKNOWN_SOURCE["label"],
+                         "it was described by its key instead of by what the board lost")
+
+    def test_a_source_the_board_has_no_card_for_marks_no_card(self):
+        """`CARD_SOURCES` is a declaration, so an unlisted source cannot accuse an unrelated widget.
+
+        The gap still reaches the ALARMS card and the modal, which is where a source nobody folds
+        for belongs: stated once, on the card about the board's own condition.
+        """
+        import dataclasses
+
+        from board import cards as board_mod
+        from board import sight as sight_mod
+
+        record = live.SourceSight(source="thermostat", state="ok", noun="board input",
+                                  lost="board input incomplete", marker="partial",
+                                  missing=("thermostat",))
+        props = dataclasses.replace(board_mod.props_from_fixtures(), sight=(record,))
+        for card_id in sight_mod.CARD_SOURCES:
+            self.assertEqual(sight_mod.card_marker(props, card_id), "",
+                             f"{card_id} blamed a source it never reads")
+        self.assertIn("board input", sight_mod.card_line(props, 60))
+
 
 class TheBoardSamplesItsOwnHistory(unittest.TestCase):
     """The two plots are the only part of the board that moves with elapsed time.
@@ -450,6 +757,17 @@ class TheBoardSamplesItsOwnHistory(unittest.TestCase):
         self.assertIsNone(board.model.samples[-1].tokens_per_second)
         self.assertIsNone(board.model.samples[-1].output_tokens)
 
+    def nearly_full(self):
+        """The captured bytes with the allowance 91% reserved, so a real rule holds.
+
+        Derived from the fixture rather than invented, because the rule's threshold is a figure the
+        proxy's own budget produces -- and a test that hand-built a `PoolFacts` would pass even if
+        the fold stopped reading `reserved_context` altogether.
+        """
+        doc = self.report()
+        doc["counters"]["context:nrp/Qwen3.8 Flash Next"]["reserved_context"] = 302_000
+        return doc
+
     def test_the_age_of_an_alarm_survives_the_poll_that_repeats_it(self):
         """The regression the token tallies exposed.
 
@@ -459,22 +777,34 @@ class TheBoardSamplesItsOwnHistory(unittest.TestCase):
         age holds *and* that the fold answers `none`.
         """
         board = self.board()
-        self.poll(board, self.report())
+        self.poll(board, self.nearly_full())
         first = board.model.alarms[0].first_seen
+        self.assertEqual(board.model.alarms[0].alarm_id, "pool-nearly-full")
         self.assertTrue(first)
         self.now["t"] += 30.0
-        self.assertEqual(self.poll(board, self.report()), "paint")   # a column advanced
+        self.assertEqual(self.poll(board, self.nearly_full()), "paint")   # a column advanced
         self.now["t"] += 0.1
-        self.assertEqual(self.poll(board, self.report()), "none")
+        self.assertEqual(self.poll(board, self.nearly_full()), "none")
         self.assertEqual(board.model.alarms[0].first_seen, first)
 
-    def test_a_blind_board_keeps_the_age_of_its_own_complaint(self):
+    def test_a_failed_poll_does_not_reset_the_age_of_a_condition_that_still_holds(self):
+        """The bug the sight alarms used to carry, which outlived them.
+
+        A poll that did not answer leaves the model alone -- so its alarms are re-derived from the
+        model that is still true. Folding them into an empty list instead would have reset
+        `first_seen` on every failed poll, which is the one figure the card's age column prints.
+        """
         board = self.board()
-        board.apply(Reading(source="proxy", ok=False, error="connection refused"))
+        self.poll(board, self.nearly_full())
         first = board.model.alarms[0].first_seen
         self.now["t"] += 30.0
         board.apply(Reading(source="proxy", ok=False, error="connection refused"))
-        self.assertEqual(board.model.alarms[0].first_seen, first)
+        self.assertEqual([a.alarm_id for a in board.model.alarms], ["pool-nearly-full"])
+        self.assertEqual(board.model.alarms[0].first_seen, first,
+                         "an outage restarted the clock on a condition the outage did not touch")
+        # and the board's own blindness is stated where the operator can still see the figures age
+        blind = [s for s in board.model.sight if s.degraded]
+        self.assertEqual([(s.source, s.state) for s in blind], [("proxy", "silent")])
 
     def test_a_poll_that_did_not_answer_records_no_history(self):
         """Blank beats flat: continuing the trace through an outage claims the pool sat still."""

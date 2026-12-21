@@ -1,11 +1,18 @@
 """What each key opens: the drill-downs, the help, and the settings.
 
-A view is a function from what the board already knows to lines of text, plus the keys it answers.
-Two rules fall out of that contract and both are enforced here:
+A view is a function from what the board already knows -- and how much room it has -- to lines of
+text, plus the keys it answers. Three rules fall out of that contract and all are enforced here:
 
 **A view reads props, never globals.** Every view takes the same ``BoardProps`` the painters are
 handed, so a drill-down shows the same fact its card showed and cannot disagree with it -- which is
 the defect class this conversion has spent seven steps removing.
+
+**A view is told its width.** ``rows(props, model, state, width)`` is handed the interior the modal
+will actually draw into, because phrasing has to be chosen against the room it has. The alarms view
+takes a ladder per condition -- a full sentence and a short one -- and picking rung [0]
+unconditionally was how a 58-character explanation arrived at a 52-column fit and read
+`...are unavaila…`, which is the clip the short phrasing exists to stop. A view that
+guesses at its own width will be wrong at the support floor and right in every test drawn at 160.
 
 **A key that is advertised must do something.** Every action the footer can name has a view here,
 including the one whose data is not reachable yet: an unwired view says so on screen rather than
@@ -33,9 +40,11 @@ from typing import Any
 
 from pathlib import Path
 
-from board import outbound
+from board import outbound, sight
+from ui import units
 from ui.app import settings as settings_module
 from ui.chroma.theme import THEME
+from ui.flow.columns import longest
 from ui.shell import keymap
 
 
@@ -116,7 +125,7 @@ def _table2(headers: Sequence[str], widths: Sequence[int],
     return [(render(headers), AXIS)] + [(render(row), PRIMARY) for row in rows]
 
 
-def requests_view(props, model, state):
+def requests_view(props, model, state, width=None):
     """Every request the proxy named, in the order the card used."""
     rows = props.requests
     if not rows:
@@ -126,7 +135,7 @@ def requests_view(props, model, state):
                    [(r[0][:5], r[1], r[2], r[3], r[4], r[6]) for r in rows])
 
 
-def stack_view(props, model, state):
+def stack_view(props, model, state, width=None):
     """Containers and engines, with the state the last poll actually reported."""
     if not props.services:
         return [_note("no service has reported yet")]
@@ -136,23 +145,46 @@ def stack_view(props, model, state):
     return out
 
 
-def alarms_view(props, model, state):
+def alarms_view(props, model, state, width=None):
+    """Every condition on the card, with the evidence the card had no room for.
+
+    How long each condition has held -- formatted, because this row used to print `str(row[2])` and
+    a real elapsed time is a float, so the modal opened with `270.2703822040057` where a person
+    expected to read a duration. Each condition's own sentence is already its evidence: a rule
+    states its numbers in `text` and the card chooses the rung the width can carry.
+
+    What the board cannot *see* is listed after the alarms, under its own heading, in the same place
+    the card puts it. This is the one view with room for the full sentence behind each marker on the
+    other cards, and for the internal reason a source did not answer -- "the host collector has not
+    run yet" names a part nobody operating the harness has ever been told about, so it appears only
+    here, below the plain-language line it explains, where it cannot be mistaken for it. A board
+    with no alarms and a dead proxy therefore says "no alarms" and then what it is missing, both of
+    which are true where "all quiet" would have been neither.
+    """
+    sighted = [(text, SECONDARY if not ink else ink) for text, ink in sight.sight_lines(props)]
     if not props.alarms:
-        return [_note("all quiet")]
+        return ([_note("no alarms")] + sighted) if sighted else [_note("all quiet")]
     lines = []
     for row in props.alarms:
         label = str(row[0])
-        # An alarm's detail arrives as a phrasing ladder, widest rung first -- the same shape the
-        # card chooses from -- and printing the tuple would show the operator a Python literal.
+        # An alarm's phrasing arrives as a ladder, widest rung first -- the same shape the card
+        # chooses from -- and printing the tuple would show the operator a Python literal.
+        # The ladder is widest first, and the modal picks the longest one the room can carry -- the
+        # same rule the card applies. Taking rung [0] unconditionally meant a 58-character sentence
+        # went to a 52-column fit and the alarm's own evidence arrived clipped mid-word: the defect
+        # the short phrasing exists to prevent.
         detail = row[1]
         if isinstance(detail, (tuple, list)):
-            detail = str(detail[0]) if detail else ""
-        age = str(row[2]) if len(row) > 2 else ""
-        lines.append((f" {label:<16} {detail}   {age}".rstrip(), PRIMARY))
-    return lines
+            room = width if width else 200
+            detail = str(longest(max(8, room - 24), *detail) if detail else "")
+        held = units.duration(row[2]) if len(row) > 2 else ""
+        lines.append((f" {label:<16} {detail}   held {held}".rstrip(), PRIMARY))
+    if not sighted:
+        return lines
+    return lines + [("", SECONDARY)] + sighted
 
 
-def events_view(props, model, state):
+def events_view(props, model, state, width=None):
     """Transitions the board recorded, oldest first within the panel's own budget.
 
     Read from the model rather than the props: an event is a thing that happened, not a thing that
@@ -212,8 +244,11 @@ class HostActionView:
     channel: Any | None = None
     title: tuple[str, ...] = ("host action", "host", "host")
     accent: str = ""
+    #: Which glyph the modal's title strip wears, named in the same table the cards read. A view
+    #: that titled itself bare would be the one thing on the board without an address.
+    mark: str = "info"
 
-    def rows(self, props, model, state):
+    def rows(self, props, model, state, width=None):
         asked = state.asked_id(self.action)
         answer = outbound.answer_for(_answers(model), self.action, asked)
         lines = [_line(self.describe),
@@ -255,12 +290,13 @@ class LogsView:
     name: str = "logs"
     title: tuple[str, ...] = ("container logs", "logs", "logs")
     accent: str = ""
+    mark: str = "term"
     #: The services this panel last drew, remembered so a digit pressed against it can name one.
     #: `handle` gets the interface state and no model, and re-deriving the list would mean giving
     #: the engine a way to ask a view for facts -- a wider change than remembering what was painted.
     _shown: tuple[str, ...] = ()
 
-    def rows(self, props, model, state):
+    def rows(self, props, model, state, width=None):
         if self.channel is None:
             return [_line("container logs are not reachable from inside the agent"),
                     _note("they arrive with the launcher's snapshot collector"),
@@ -309,7 +345,7 @@ class LogsView:
         return True
 
 
-def help_view(props, model, state):
+def help_view(props, model, state, width=None):
     """Every binding that answers right now, generated from the table the footer is generated from.
 
     Overlaid rather than a separate screen because a key reference you must navigate *to* is one
@@ -336,8 +372,9 @@ class SettingsView:
     name = "settings"
     title = ("settings", "settings", "set")
     accent = THEME.identity["lanes"]
+    mark = "key"
 
-    def rows(self, props, model, state) -> list[tuple[str, str]]:
+    def rows(self, props, model, state, width=None) -> list[tuple[str, str]]:
         # Settings is the only view that needs the interface state: which register the board is
         # drawing in is a fact about the frame, not about the stack, so it cannot come from props.
         # An absent terminal means nothing ever loaded it, and saying so beats an AttributeError
@@ -410,15 +447,17 @@ def build_views(settings_store, channel=None) -> dict[str, Any]:
               "alarms": ("alarms", "alarms", "alarms"),
               "events": ("events", "events", "events"),
               "help": ("keys", "keys", "keys")}
-    views = {name: _SimpleView(name, titles[name], _accent(name), fn)
+    marks = {"requests": "req", "stack": "stack", "alarms": "warn",
+             "events": "clock", "help": "help"}
+    views = {name: _SimpleView(name, titles[name], _accent(name), fn, mark=marks[name])
              for name, fn in named.items()}
     views["logs"] = LogsView(channel=channel, accent=_accent("logs"))
     views["comfy_restart"] = HostActionView(
-        name="comfy_restart", action="module_restart", channel=channel,
+        name="comfy_restart", action="module_restart", channel=channel, mark="mod",
         describe="a module supervisor restarts on the host, outside this container",
         accent=_accent("comfy_restart"))
     views["keepawake"] = HostActionView(
-        name="keepawake", action="keepawake", channel=channel,
+        name="keepawake", action="keepawake", channel=channel, mark="power",
         describe="holding the host awake is switched on the host, not here",
         accent=_accent("keepawake"))
     views["settings"] = settings
@@ -438,9 +477,11 @@ class _SimpleView:
     title: tuple[str, ...]
     accent: str
     _rows: Callable[[Any, Any], list[tuple[str, str]]]
+    #: The glyph key the modal wears, so a drill-down is addressed like the card it came from.
+    mark: str = "info"
 
-    def rows(self, props, model, state) -> list[tuple[str, str]]:
-        return self._rows(props, model, state)
+    def rows(self, props, model, state, width=None) -> list[tuple[str, str]]:
+        return self._rows(props, model, state, width)
 
     def handle(self, action: str, state) -> bool:
         return False

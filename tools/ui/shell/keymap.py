@@ -6,8 +6,7 @@ it.
 nothing dispatched on them, a key could be advertised with no handler behind it, and a handler could
 exist with nothing saying so. The launch engine had already solved this -- its own docstring reads
 "The table is the interface's only statement of what a key does" -- and the board had simply not
-read it
-(M18).
+read it (M18).
 
 The four tiers survive, because they are the honest degradation the design was approved with: at 160
 columns every action is named in full, and as space runs out actions drop out of the legend entirely
@@ -124,14 +123,26 @@ def lookup(bindings: Sequence[Binding], key: str, state: Any = None) -> str | No
     Every binding here is a single lower-case letter, and a shift-held press answers the same
     action: the previous quit set accepted both ``q`` and ``Q`` explicitly, and folding the case at
     the one place keys are resolved keeps that for every action rather than adding a shadow binding
-    per letter
-    -- a shadow binding would also break the rule that every row in the table earns a legend entry
-    at some width.
+    per letter -- a shadow binding would also break the rule that every row in the table earns a
+    legend entry at some width.
     """
     fold = key.lower() if len(key) == 1 else key
     for binding in active(bindings, state):
         if binding.key == key or binding.key == fold:
             return binding.action
+    return None
+
+
+def key_for(action: str, bindings: Sequence[Binding] = DASHBOARD) -> str | None:
+    """The key that means `action`, or None. The inverse of :func:`lookup`.
+
+    Needed because a modal has to name its own way out. "esc to close" was all it said, which left
+    the operator to remember which key they had pressed -- and the key that opened a view also
+    closes it, so the row can only be generated from the table rather than remembered by the view.
+    """
+    for binding in bindings:
+        if binding.action == action:
+            return binding.key
     return None
 
 

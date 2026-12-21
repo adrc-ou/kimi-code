@@ -322,6 +322,15 @@ def dispatch(state: UIState, action: str, *, shell: Callable[[], Any] | None = N
             shell()
         return "layout"
     if action in _OPENABLE:
+        # The key that opened a modal closes it. Without this, `a` on an open alarms modal pushed a
+        # second copy of the same view onto the stack, so the operator pressed the key again and saw
+        # nothing change -- the one interaction (`q` twice) where repetition is deliberate is the
+        # quit confirm, and every other key should behave like a toggle the way every other panel
+        # does.
+        top = state.overlays.top
+        if top is not None and top.name == action:
+            state.overlays.pop()
+            return "layout"
         view = (views or {}).get(action)
         state.overlays.push(Overlay(name=action,
                                     title=tuple(view.title) if view is not None

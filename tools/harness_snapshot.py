@@ -2,11 +2,10 @@
 """The launcher's snapshot collector: host facts in, board requests out, one cycle at a time.
 
 The board runs inside the agent container and the container has exactly one host bind -- the
-workspace
--- by design. So the facts that only the host can see (what Compose thinks the containers are doing,
-when the service check last ran, the URL Kimi printed at startup) have to be carried across by
-something that *is* on the host, and the actions that only the host can take (restart a module
-supervisor, hold the machine awake) have to be carried back. This is that something.
+workspace -- by design. So the facts that only the host can see (what Compose thinks the containers
+are doing, when the service check last ran, the URL Kimi printed at startup) have to be carried
+across by something that *is* on the host, and the actions that only the host can take (restart a
+module supervisor, hold the machine awake) have to be carried back. This is that something.
 
 Three rules shape it:
 
@@ -349,15 +348,23 @@ def cycle(argv_prefix: Sequence[str], runtime_dir: Path,
                 for entry in drain_requests(argv_prefix, REQUESTS_PATH, runner=runner)]
         if done:
             payload["actions"] = done
-        if not deliver(argv_prefix, SNAPSHOT_PATH, payload, runner=runner):
+        delivered = deliver(argv_prefix, SNAPSHOT_PATH, payload, runner=runner)
+        if not delivered:
             report("snapshot collector: delivery failed; the board will show stale stack facts")
+        # Carried in the payload rather than only reported, because the launcher wants to know
+        # whether its `--once` warm-up landed before it hands the terminal to the board, and an exit
+        # code of 0 means "a cycle ran", not "the container received it". Absent on a cycle that
+        # raised, which is why the exit test reads the key rather than defaulting it -- a crash is
+        # not a delivery. The fold ignores any key it has no meaning for, so a diagnostic field here
+        # is free.
+        payload["delivered"] = delivered
         return payload
     except Exception as exc:  # noqa: BLE001 - a cycle must not end the launch
         report(f"snapshot collector: {type(exc).__name__}: {exc}")
         return {}
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, runner: Runner = run) -> int:
     parser = argparse.ArgumentParser(prog="harness_snapshot.py")
     parser.add_argument("--runtime-dir", required=True)
     parser.add_argument("--interval", type=float, default=INTERVAL_SECONDS)
@@ -381,9 +388,11 @@ def main(argv: list[str] | None = None) -> int:
         print(message, file=sys.stderr, flush=True)
 
     while True:
-        cycle(prefix, runtime_dir, report=report)
+        payload = cycle(prefix, runtime_dir, runner=runner, report=report)
         if args.once:
-            return 0
+            # Non-zero only for a warm-up that produced nothing the board can read, which is what
+            # the launcher tests before it starts the repeating process.
+            return 0 if payload.get("delivered") else 1
         time.sleep(max(1.0, args.interval))
 
 
