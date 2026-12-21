@@ -83,8 +83,68 @@ class BucketPlacesSamplesOnATimeAxis(unittest.TestCase):
         self.assertEqual(bucket([(1.0, 2.0)], at=1.0, window=10.0, points=0), [])
 
 
+class TheChartAxisCoversWhatItDraws(unittest.TestCase):
+    """The scale comes from the window being drawn -- and it has to reach the top of it.
+
+    `area_chart` used to scale an uncapped series to the 90th percentile of its window, which is a
+    reasonable instinct against one transient spike and a serious defect underneath it: on a board
+    that was busy a minute and idle nine, that percentile is *zero*, the axis topped out near 1.25
+    under data reaching 500, and history ran off the top of the chart as the present went quiet.
+    The symptom was the operator's -- "historical data gets chopped" -- and nothing tested the axis,
+    so nothing could see it. On screen it was a flat slab: every busy column clamped to the top
+    row. `top >= max(window)` is the bound that makes that impossible, so that is what the
+    tests assert.
+    """
+
+    def chart(self, series, rows=13, width=64, ceiling=None):
+        from ui.grid.canvas import Canvas
+        from ui.widget.chart import area_chart
+
+        cv = Canvas(width, rows + 3)
+        out = area_chart(cv, 0, 1, width, rows, series, ceiling=ceiling)
+        return cv, out
+
+    def test_a_busy_minute_and_nine_idle_ones_keep_the_busy_minute_on_the_chart(self):
+        series = [500.0] * 20 + [0.0] * 220
+        _cv, out = self.chart(series)
+        self.assertGreaterEqual(out["top"], 500.0,
+                                f"the axis tops out at {out['top']} under data reaching 500")
+        self.assertEqual([v for v in series if v > out["top"]], [])
+
+    def test_no_column_is_clipped_by_its_own_axis(self):
+        """The direct statement of the rule, across shapes of data that used to break it."""
+        for name, series in (
+                ("burst then idle", [900.0] * 10 + [0.0] * 230),
+                ("late spike", [5.0] * 230 + [8000.0] * 10),
+                ("steady", [40.0] * 240),
+                ("rising", [float(i) for i in range(1, 241)]),
+        ):
+            with self.subTest(series=name):
+                _cv, out = self.chart(series)
+                self.assertGreaterEqual(out["top"], max(series),
+                                        f"{name}: axis {out['top']} under peak {max(series)}")
+
+    def test_a_policy_ceiling_still_sets_the_scale_below_the_data(self):
+        # A budget chart exists to show headroom, so the budget outranks a small reservation...
+        _cv, out = self.chart([226.0] * 240, ceiling=332.0)
+        self.assertGreaterEqual(out["top"], 332.0)
+        # ...but never eats a bar. An oversubscribed pool must read as over the line, not chopped
+        # flat along the top of the plot.
+        _cv, out = self.chart([400.0] * 240, ceiling=332.0)
+        self.assertGreaterEqual(out["top"], 400.0)
+
+    def test_a_quiet_window_labels_its_axis_without_repeating_itself(self):
+        """An all-zero window scales to the floor of 1, so a step below 1 rounds to the same text.
+
+        `0.3` and `0.6` both print "0" and `0.9`/`1.2` both print "1": an axis reading 0/1/1/2 over
+        an empty plot looks like a measurement of something very small rather than a placeholder.
+        """
+        _cv, out = self.chart([0.0] * 240)
+        texts = [label for _row, label in out["labels"]]
+        self.assertEqual(len(texts), len(set(texts)), f"colliding axis labels: {texts}")
+
 class PercentileOnThinData(unittest.TestCase):
-    """The charts scale themselves to a percentile of what they have, so the thin case is common."""
+    """A percentile is a rank, so the thin and the mostly-empty cases are where it is sharp."""
 
     def test_no_data_has_no_scale(self):
         self.assertEqual(percentile([], 90), 0.0)

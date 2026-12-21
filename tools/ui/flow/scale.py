@@ -114,7 +114,14 @@ def bucket(pairs, at, window, points):
 
 
 def percentile(values, p):
-    """Nearest-rank percentile, so a single outlier cannot set a chart's scale."""
+    """Nearest-rank percentile of `values`.
+
+    A percentile is a *position* in the distribution, not a bound on it: `percentile([500]*20 +
+    [0]*220, 90)` is `0.0`, because the 90th rank of a mostly-empty series lands inside the empty
+    part. That is why no chart here takes its axis from this function -- see
+    :func:`ui.widget.chart.area_chart` -- and why a caller wanting "the big values, minus the freak"
+    needs `max()` together with a cap of its own.
+    """
     vs = sorted(values)
     if not vs:
         return 0.0

@@ -4,10 +4,14 @@ Gridlines take the colour of whatever is behind them and are dropped rather than
 plot's outer edge, and a series cap is a whole cell: any non-zero value paints at least one row, so
 a rise smaller than a row still shows. Sub-cell caps were tried and rejected -- one cell of extra
 resolution costs a band of one-cell stripes along the top of the area wherever the series is flat --
-and the shape of the profile is carried instead by mean-bucketing and scaling to a percentile. Both
-choices came out of the same review: a chart whose ink disagrees with the ground it sits on reads as
-a compression artefact, and an interface that looks damaged is one the operator stops trusting
-(M11, M15).
+and the shape of the profile is carried instead by mean-bucketing. Both choices came out of the same
+review: a chart whose ink disagrees with the ground it sits on reads as a compression artefact, and
+an interface that looks damaged is one the operator stops trusting (M11, M15).
+
+The axis always reaches past the tallest column it is drawing, or past the policy line when there is
+one. An earlier revision scaled an uncapped chart to the 90th percentile of its window to stop one
+spike flattening everything, and it did that -- by clipping history the moment a session went quiet,
+which is the worse of the two errors. See :func:`area_chart`.
 """
 
 from __future__ import annotations
@@ -15,7 +19,7 @@ from __future__ import annotations
 from ui.chroma.math import best_on, data_fill, mix
 from ui.chroma.theme import THEME
 from ui.chroma.tokens import ACC, AMB, AXIS, DIM, GRID, GRID_SOFT, S1, TXT, WHITE
-from ui.flow.scale import axis_scale, percentile, resample
+from ui.flow.scale import axis_scale, resample
 from ui.glyph.width import run_width
 
 
@@ -30,10 +34,11 @@ def area_chart(cv, x, y, w, h, series, *, ceiling=None, colour=ACC, unit="",
     if h < 3 or w < 12:
         return dict(labels=[], rows=0, top=0, step=0, skipped="too small")
 
-    def fmt(v):
-        if abs(v) < 0.5:
+    def fmt(v, decimals=0):
+        if abs(v) < 0.5 and not decimals:
             return "0"
-        return unit.format(f"{v:,.0f}") if unit else f"{v:,.0f}"
+        text = f"{v:,.{decimals}f}"
+        return unit.format(text) if unit else text
 
     axis = max(3, min(7, run_width(fmt(999999))))
     cw = max(4, w - axis - 2)
@@ -52,15 +57,33 @@ def area_chart(cv, x, y, w, h, series, *, ceiling=None, colour=ACC, unit="",
     nt = max(3, min(5, round(rows / 3))) if rows >= 5 else max(2, rows - 1)
     # A limit line needs a row that no tick wants. Below six rows they collide, and
     # a tick silently surrendered to the line leaves an axis with one label on it,
-    # so the line -- not the scale -- is what a short plot gives up.
-    if ceiling and rows < 6:
-        ceiling = None
-    # A budget chart scales to the budget, so headroom is visible. A rate chart has
-    # no budget, and scaling it to its own maximum hands the whole upper half of the
-    # plot to one transient spike and flattens every real change into the floor.
-    hi = ceiling if ceiling else percentile(known, 90)
+    # so the line -- not the scale -- is what a short plot gives up. Which is why the
+    # drawing decision is kept apart from the scaling one: `ceiling` still sets the
+    # axis on a plot too short to label the line, so the same series reads the same
+    # height at 12 rows and at 4 instead of rescaling with the window.
+    line = ceiling if (ceiling and rows >= 6) else None
+    # The axis has to reach past the tallest thing it is showing. It used to scale a
+    # rate chart to the 90th percentile of the window, which is a good defence against
+    # one transient spike owning the upper half and a serious defect underneath it:
+    # a percentile is a position, so a busy first minute followed by nine idle ones
+    # puts the 90th percentile *inside the idle tail* -- at zero. The axis then topped
+    # out around 1.25 under data reaching 500, every busy column was clamped to the top
+    # row, and history ran off the scale as the present went quiet.
+    #
+    # So the scale is the window's own maximum, with the policy line outranking it when
+    # there is one (a budget chart shows headroom, which is the point of drawing it). A
+    # spike now costs vertical resolution instead of honesty, and that is the right
+    # trade: a flattened profile is still the profile it measured, a clipped one is a
+    # different series.
+    visible = max(known) if known else 0.0
+    hi = max(ceiling or 0.0, visible)
     hi = max(hi, 1)
     top, step = axis_scale(hi * 1.02, nt)
+    # A quiet window has nothing to set the scale by, so `axis_scale` still hands back a
+    # step below 1 and the labels collide as text on distinct rows: 0.3 and 0.6 both read
+    # "0" and "1" once rounded to integers, and an axis of 0/1/1/2 over an empty plot looks
+    # like a measurement rather than a placeholder. One decimal only where it is needed.
+    decimals = 1 if top < 2 else 0
 
     # one flat fill per column: a per-row gradient is a 4% step inside a single-cell
     # band, which the eye reads as horizontal stripes across the series
@@ -78,7 +101,7 @@ def area_chart(cv, x, y, w, h, series, *, ceiling=None, colour=ACC, unit="",
     # 1. columns: whole cells, rounded. A tinted cap row was tried and is worse: one
     # cell of sub-column resolution costs a band of one-cell stripes along the top of
     # the area wherever the series is flat, and the profile was already fixed by
-    # bucketing with the mean and scaling to a percentile instead of the maximum.
+    # bucketing with the mean.
     for i, v in enumerate(data):
         if v is None:
             continue
@@ -90,7 +113,7 @@ def area_chart(cv, x, y, w, h, series, *, ceiling=None, colour=ACC, unit="",
     # faint enough to sit under the data, strong enough to carry a label across the
     # plot: at .08 the rule is invisible and the axis is decoration
     band = mix(plot_bg, ACC, .22)
-    ceil_row = base - 1 - round((ceiling / top) * (rows - 1)) if ceiling else None
+    ceil_row = base - 1 - round((line / top) * (rows - 1)) if line else None
     for t in range(1, nt):
         row = base - 1 - round((step * t / top) * (rows - 1))
         if row == ceil_row:
@@ -98,10 +121,10 @@ def area_chart(cv, x, y, w, h, series, *, ceiling=None, colour=ACC, unit="",
         for i in range(cw):
             if surface(plot_x + i, row):
                 cv.tint(plot_x + i, row, band, 1.0)
-    if ceiling is not None and 0 <= ceil_row < base:
+    if line is not None and 0 <= ceil_row < base:
         # A dashed glyph, never a tinted row: filling the cell makes the reference as
         # tall and heavy as a bar. Bg is preserved, so it reads over data and ground.
-        tag = fmt(ceiling)
+        tag = fmt(line)
         gap = (3, 3 + run_width(tag) + 1)
         with cv.layer():
             for i in range(cw):
@@ -133,9 +156,9 @@ def area_chart(cv, x, y, w, h, series, *, ceiling=None, colour=ACC, unit="",
                           # read as one garbled label
         row = base - 1 - round((step * t / top) * (rows - 1))
         if 0 <= row < base and row not in seen:
-            cv.text(x, row, fmt(step * t)[-axis:].rjust(axis), fg=AXIS)
+            cv.text(x, row, fmt(step * t, decimals)[-axis:].rjust(axis), fg=AXIS)
             seen.add(row)
-            labels.append((row, fmt(step * t)))
+            labels.append((row, fmt(step * t, decimals)))
     for rr in range(rows):
         cv.raw(x + axis, y + rr, "\u2502", GRID_SOFT)
     cv.raw(x + axis, base - 1, "\u2524", AXIS)
@@ -168,7 +191,7 @@ def area_chart(cv, x, y, w, h, series, *, ceiling=None, colour=ACC, unit="",
     # a component that reports what it drew is testable; one that only paints is
     # judged by whether someone happens to look at the right screenshot
     return dict(labels=labels, rows=rows, base=base, top=top, step=step,
-                ceiling=ceiling, ceil_row=ceil_row, marks=list(marks or []),
+                ceiling=line, ceil_row=ceil_row, marks=list(marks or []),
                 columns=len([v for v in data if v is not None]))
 
 

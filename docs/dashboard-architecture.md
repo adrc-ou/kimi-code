@@ -933,6 +933,44 @@ truth, and a gauge that caps at 100% hides how far outside the allowance a lone 
 `tests/test_dashboard_board.py::AnOversubscribedPoolStillPaints` holds both, including that the trace
 crossing its ceiling still draws inside its frames.
 
+**The rate axis was clipped by its own cleverness, and the mock picture had been showing it.** A
+budget chart scales to the budget, so headroom is readable; a rate chart has no budget, so `area_chart`
+scaled it to the 90th percentile of its window -- the stated reason being that scaling to the maximum
+lets one transient spike own the upper half of the plot and flatten every real change into the floor.
+That reasoning has a hole in it, because a percentile is a *position* in a distribution rather than a
+bound on it. Take a ten-minute window that was busy for one minute and idle for nine: the 90th rank of
+that series lands inside the idle tail, so it is `0.0`, the axis collapses to about 1.25, and every
+historical column is clamped to the top row. The operator saw exactly that -- "historical data gets
+chopped as it runs off the scale when throughput drops to zero" -- and the mock had been confessing it
+the whole time: the card prints `peak 61.4` beside an axis that stopped at `60`.
+
+So the axis now covers the greater of the policy line and the tallest column it is drawing. A spike
+costs vertical resolution instead of honesty, which is the correct trade -- a flattened profile is
+still the profile that was measured, and a clipped one is a different series. Two corollaries came out
+of the same edit:
+
+- the ceiling is still the scale on a plot too short to draw the limit line. The old code cleared
+  `ceiling` *before* choosing the scale, so a four-row CAPACITY chart measured its 226k reservation
+  against an axis topping at 240k -- a 332k budget line that would have been off the chart entirely
+  had there been room to draw it -- while the same pool in a taller plot read against 360k. What
+  spread remains between those two is nice-number rounding across different tick counts (360 at four
+  intervals, 450 at three), which is deliberate: round tick labels matter more than an identical
+  ceiling value.
+- a genuinely quiet window scales to the floor of 1, where `axis_scale` hands back a step below 1 and
+  the integer-rounded tick labels collide as `0/1/1/2` -- text that reads like a measurement of
+  something very small rather than a placeholder. Ticks now carry one decimal when the whole axis is
+  under 2.
+
+Nothing in the suite had ever tested `area_chart` directly, which is how this survived;
+`tests/test_ui_scale.py::TheChartAxisCoversWhatItDraws` states the bound across burst, late-spike,
+steady, rising and oversubscribed shapes, and asserts the collision-free axis. `percentile` stays a
+`ui.flow.scale` primitive with its contract now written on it -- it returns `0.0` for the busy-then-idle
+window above, which is precisely why no caller should take an axis from it.
+
+This moved 20 of the 28 approved frames (the axis ticks and the gridline rows they move) and is the
+fifth re-capture in this conversion, after the LANES denominator, `[,] set`, the drain banner wording
+and the alarms summary row. The new throughput axis reads 25/50/75 against that same `peak 61.4`.
+
 ### Step 0 — Freeze the spec (capture only, nothing to change)
 
 `dashboard/` is untracked, so the first act is committing it: the mockup becomes a named
