@@ -15,7 +15,16 @@ import sys
 import unittest
 from pathlib import Path
 
-import yaml
+try:
+    import yaml
+except ImportError as exc:  # pragma: no cover - the host has no YAML parser installed
+    # This file is the check that a CI job installs every package its suites import, and its own
+    # bare `import yaml` once made four consecutive runs red without ever naming the cause (see
+    # TestDependencyCoverage). Skip with the fix in the message instead; the `static` job's no-skip
+    # step is what turns that skip back into a failure where it matters.
+    raise unittest.SkipTest(
+        f"the workflow checks need PyYAML ({exc}); install it with: python3 -m pip install PyYAML"
+    ) from None
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))
@@ -247,10 +256,14 @@ def hard_imports(path: Path) -> set:
 
     Only a bare ``import`` statement at the top level qualifies. An import inside a ``try`` is a
     suite saying "this is optional here" - which is how ``test_mcp_probe`` and the MLX tests survive
-    a runner without the SDK or the wheels - and one inside a module-level ``if`` is gated on
-    something the file already tests, the same way an import in a function body waits for a test
-    that may never run. Missing a gated import costs nothing here; demanding an install for one
-    would be a false failure, which is the only way this check can make CI worse.
+    a runner without the SDK or the wheels, and now also how the five prerequisite-dependent suites
+    skip with the install command in their reason. That opt-out does not go unenforced: the
+    ``static`` job's "Run the prerequisite-dependent suites with no skips" step fails CI when any of
+    them reports a skip, so a missing package stays a red job where it matters and a readable hint
+    everywhere else. One inside a module-level ``if`` is gated on something the file already tests,
+    the same way an import in a function body waits for a test that may never run. Missing a gated
+    import costs nothing here; demanding an install for one would be a false failure, which is the
+    only way this check can make CI worse.
     """
     found: set[str] = set()
     for node in ast.parse(path.read_text(encoding="utf-8")).body:

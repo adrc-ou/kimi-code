@@ -361,6 +361,109 @@ class ServiceCheckTests(unittest.TestCase):
                              {"skipped", "manual"})
 
 
+class QuickPassScopeTests(unittest.TestCase):
+    """What the readiness-window pass opens, and what it leaves for the settled stack.
+
+    Kimi starts its own stdio servers, so a probe that wants one has to start a second copy: a
+    browser, and a language server indexing the workspace -- during the same seconds the container
+    is doing both for the first time. Deferring them is only honest if the full pass really does
+    cover them, and if a deferred row claims nothing, so both halves are asserted here.
+    """
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.config = self.root / "mcp.json"
+        self.config.write_text(json.dumps({"mcpServers": {
+            "hosted": {"url": "https://mcp.invalid/mcp"},
+            "local": {"command": "some-server", "args": ["stdio"]},
+            "retired": {"command": "gone", "enabled": False},
+        }}), encoding="utf-8")
+        self.contracts = self.root / "mcp-contracts.json"
+        self.contracts.write_text(json.dumps({"schema_version": 1, "servers": {}}),
+                                  encoding="utf-8")
+        self.drift = self.root / "mcp-drift.json"
+
+    def run_pass(self, *extra):
+        """One parent pass with every worker stubbed, returning what it asked the workers to do."""
+        asked = []
+
+        def worker(kind, name, *_args, **_kwargs):
+            asked.append((kind, name))
+            if kind == "mcp":
+                return {"status": "PASS", "detail": "ok",
+                        "compatibility": {"verdict": "matched"}}
+            return {"status": "PASS", "detail": "ok"}
+
+        report = self.root / "report.json"
+        argv = ["check", "--config", str(self.config), "--contracts", str(self.contracts),
+                "--drift", str(self.drift), "--report", str(report), *extra]
+        with patch.object(sys, "argv", argv), \
+                patch.object(checks, "run_probe", side_effect=worker), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            code = checks.main()
+        document = json.loads(report.read_text(encoding="utf-8"))
+        return (code, out.getvalue(),
+                {item["name"]: item for item in document["checks"] if item["kind"] == "mcp"},
+                asked)
+
+    def test_the_quick_pass_asks_no_worker_to_start_a_local_server(self):
+        _code, _out, rows, asked = self.run_pass()
+        self.assertIn(("mcp", "hosted"), asked)
+        self.assertNotIn(("mcp", "local"), asked,
+                         "the readiness window must not spawn a second browser mid-cold-start")
+
+    def test_the_full_pass_probes_every_enabled_server(self):
+        _code, _out, _rows, asked = self.run_pass("--full")
+        self.assertIn(("mcp", "hosted"), asked)
+        self.assertIn(("mcp", "local"), asked, "deferring is not skipping: the full pass covers it")
+
+    def test_a_deferred_server_is_reported_as_deferred_and_claims_nothing(self):
+        code, out, rows, _asked = self.run_pass()
+        row = rows["local"]
+        self.assertEqual(0, code, "a deferred server must not fail the pass or trigger a restart")
+        self.assertEqual("SKIP", row["status"])
+        self.assertIn("full pass", row["detail"])
+        self.assertIn("full pass", row["why"])
+        self.assertNotIn("disabled", row["why"],
+                         "a server this pass chose to skip is not a server nobody enabled")
+        self.assertEqual({"verdict": "skipped"}, row["compatibility"])
+        self.assertIn("SKIP  MCP local:", out)
+
+    def test_a_disabled_server_still_reports_the_real_reason(self):
+        _code, _out, rows, _asked = self.run_pass()
+        self.assertEqual("server is disabled", rows["retired"]["detail"])
+        self.assertIn("disabled", rows["retired"]["why"])
+
+    def test_a_hand_run_compatibility_reading_still_asks_the_local_server(self):
+        # The deferral exists to keep a second browser off the cold start. An operator asking what
+        # every server publishes is not cold-starting anything, and skipping a server there would
+        # quietly narrow the one reading they use to review a contract.
+        _code, _out, rows, asked = self.run_pass("--compatibility-only")
+        self.assertIn(("mcp", "local"), asked)
+        self.assertEqual("PASS", rows["local"]["status"])
+        self.assertEqual("server is disabled", rows["retired"]["detail"])
+
+    def test_an_oauth_server_asks_the_operator_before_it_defers(self):
+        # An OAuth connection is nothing either pass will test, so the instruction to check it in
+        # Kimi belongs in the first thing the operator reads, not in a log 45 seconds later. The
+        # branch order is what this pins: deferral is about process spawning, not about relevance.
+        self.config.write_text(json.dumps({"mcpServers": {
+            "linked": {"command": "some-server", "auth": "oauth"}}}), encoding="utf-8")
+        code, out, rows, asked = self.run_pass()
+        self.assertNotIn(("mcp", "linked"), asked)
+        self.assertEqual("MANUAL", rows["linked"]["status"])
+        self.assertIn("MANUAL MCP linked:", out)
+        self.assertEqual(2, code, "a manual result still says so with its own exit status")
+
+    def test_a_hosted_server_is_never_deferred(self):
+        # The reviewed-interface comparison the launcher is trusted to make before the browser
+        # opens is about servers reached over the network, and those cost a request, not a process.
+        self.assertFalse(checks.deferred_in_quick_pass({"url": "https://mcp.invalid/mcp"}))
+        self.assertTrue(checks.deferred_in_quick_pass({"command": "serena"}))
+
+
 class DriftAbsorptionTests(unittest.TestCase):
     """The launcher absorbing interface drift instead of asking about it.
 
@@ -632,12 +735,15 @@ class RepairClassificationTests(unittest.TestCase):
         self.assertNotIn("kimi-web", checks.RESTART_TARGETS)
 
     def test_the_parent_stamps_the_classification_on_every_result(self):
+        # Run as the full pass, because that is the pass that probes a local stdio server at all:
+        # the quick one defers it (see QuickPassScopeTests), so a `FAIL` row for serena only exists
+        # where a worker was actually asked to start one.
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / "mcp.json"
             config.write_text(json.dumps({"mcpServers": {"serena": {"command": "serena"}}}),
                               encoding="utf-8")
             report = Path(directory) / "service-check.json"
-            with patch.object(sys, "argv", ["check", "--config", str(config),
+            with patch.object(sys, "argv", ["check", "--full", "--config", str(config),
                                             "--report", str(report)]), \
                     patch.object(checks, "run_probe", return_value={
                         "status": "FAIL", "detail": "smoke tool returned an error",

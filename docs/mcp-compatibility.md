@@ -4,7 +4,10 @@ Every launch checks the reviewed interfaces of enabled hosted harness MCP
 servers. The quick service pass compares the tool catalog it already fetches;
 there is no scheduler, extra container, additional discovery request, or new
 launch question. The delayed full pass compares again before approved functional
-calls. Source changes take effect on the operator's next launch.
+calls. Local stdio servers are the one exception to the first pass: Kimi already
+starts them, so proving one early means starting a second copy beside it, and
+those servers are compared when the full pass runs instead. Source changes take
+effect on the operator's next launch.
 
 The check establishes that an interface matched when discovery ran. It is a
 **diagnostic, not a permission gate**: Kimi may already have loaded its tools, and

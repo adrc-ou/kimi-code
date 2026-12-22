@@ -8,7 +8,15 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from aiohttp import ClientPayloadError, ClientSession, ClientTimeout, web
+try:
+    from aiohttp import ClientPayloadError, ClientSession, ClientTimeout, web
+except ImportError as exc:  # pragma: no cover - the host has no proxy dependencies installed
+    # Skip and say what to install rather than error, as in tests/test_local_proxy.py; the
+    # `static` job's no-skip step is what makes skipping there a failure.
+    raise unittest.SkipTest(
+        f"the proxy cannot be exercised without its dependencies ({exc}); install what "
+        "proxy/requirements.in pins to run these tests"
+    ) from None
 
 from tests.test_model_proxy import (
     CACHE_SALT,

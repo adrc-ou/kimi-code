@@ -31,12 +31,23 @@ For startup status checks, functional tool tests, and step-by-step optional
 account setup, see [the verification guide](docs/verification.md). `./start.sh`
 runs a quick service/MCP check at readiness and then the full functional pass in
 the background once the stack settles, recording both in
-`.local/runtime/<instance>/service-check.json`. The launcher repairs what it owns
-before warning about it, and `service-check-exceptions.json` carries reviewed,
+`.local/runtime/<instance>/service-check.json`. The readiness pass checks the
+service endpoints, the proxy's enforced policy, and the hosted MCP interfaces; it
+deliberately does not start a second copy of any local stdio server, because Kimi
+is already starting one, and the full pass probes those against a settled stack
+and replaces the report. The launcher repairs what it owns before warning about
+it, and `service-check-exceptions.json` carries reviewed,
 expiring suppressions for a gap you already know about; see
 [What the launcher repairs before it speaks](docs/verification.md). `./prompts.sh` inspects and edits the session context
 described below without starting a session, and reports a prompt file you changed
 without restarting.
+
+On Apple silicon, launch from an arm64 shell. A terminal opened with "Open using
+Rosetta", or an x86 Homebrew `python3` earlier in `PATH`, makes `uname -m` report
+`x86_64`, so the launcher pins every container to `linux/amd64` and Docker runs
+them emulated — several times slower, from the first build onward. `./start.sh`
+compares its own choice against the architecture Docker's VM reports and says so
+at startup rather than leaving you to time it.
 
 Startup discovery also checks enabled hosted MCP tools against reviewed core and
 module interface contracts, reporting missing tools or changed schemas without
@@ -898,13 +909,17 @@ every non-stdlib import the suites make.
 python3 -m pip install -r proxy/requirements.in PyYAML
 ```
 
-A missing prerequisite is loud rather than green, but only partly: `tests/test_model_proxy.py`
-raises `SkipTest` at import when the proxy cannot be imported, so discovery records a skip and
-the rate, reservation, retry and route assertions silently thin out — while
-`tests/test_local_proxy.py` and `tests/test_proxy_recovery.py` import `aiohttp` at their top
-level and fail outright. Judge a dependency gap by `python3 -m unittest discover -s tests`,
-not by naming one module: a module-level `SkipTest` raised that way surfaces as a traceback
-and a nonzero exit rather than as a reported skip.
+A missing prerequisite is neither green nor a mystery. All five suites that need one — the three
+proxy suites, plus `tests/test_ci_workflow.py` and `tests/test_isolated_python_modules.py`, which
+read YAML — wrap the import in a `try` and raise `SkipTest` naming the package and the install
+command, so `python3 -m unittest discover -s tests` reports them as skips with the fix in the reason
+rather than as five red lines that blame neither dependency. Two things follow. Judge a dependency
+gap by discovery, not by naming one module: an import-time `SkipTest` surfaces there as a traceback
+and a nonzero exit, which is the same text, differently filed. And the skips are forbidden in CI by
+a `static`-job step that runs exactly those five suites through discovery and fails if any reports a
+skip — because wrapping an import also takes it off `TestDependencyCoverage`'s mandatory list, since
+that check deliberately reads only bare top-level imports. So a laptop may skip and a build may not;
+`aiohttp` is still on the mandatory list anyway, through two ComfyUI suites that import it bare.
 
 If your `TMPDIR` sits on a `noexec` filesystem (a tmpfs `/tmp` usually is), 28 of the 45
 launcher tests skip for a different reason — their stub scripts cannot be executed there — so
@@ -966,8 +981,21 @@ itself holds only files you mean to commit; the runtime contract says so in as
 many words, and `./start.sh` retires the `.agent-state/` directory that an older
 revision used to leave there.
 
-Before Kimi starts, a network-isolated root initializer repairs volume
-ownership to the configured agent UID/GID and stages operator-controlled content
+The Kimi home volume accumulates conversation history, and it does so
+deliberately: every session writes wire logs and event records under `sessions/`
+and `server/events/`, and nothing removes them, so restarts and image rebuilds
+keep the whole record. That accumulation has a cost, because Kimi reads it back
+when its server starts and the launcher's own prompt measurement reads it too.
+`HARNESS_STATE_RETENTION_DAYS` in `.env` bounds it in days — `0`, the default,
+keeps everything. A non-zero value prunes only the agent's own session logs and
+event records, never project files, and always keeps the newest session of every
+workspace so a resumed conversation is not the one that went; a pruned session
+does leave Kimi's own history list, which is why the default is to keep, and why
+the launch prints what it removed. Reading that history is the other half:
+neither the automatic measurement nor `./prompts.sh --live` exports the directory
+any more, they name the logs they want and copy those alone.
+
+Before Kimi starts, a network-isolated root initializer repairs volume ownership to the configured agent UID/GID and stages operator-controlled content
 into those volumes: the rendered runtime `AGENTS.md` and `SYSTEM.md`, the merged
 MCP declaration, and the selected skills/agents/tools tree. It then writes
 `config.toml` by overlaying the user-owned keys from whatever the volume already

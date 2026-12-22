@@ -23,7 +23,15 @@ import sys
 import unittest
 from pathlib import Path
 
-import yaml
+try:
+    import yaml
+except ImportError as exc:  # pragma: no cover - the host has no YAML parser installed
+    # Skip with the fix in the message rather than error, as in tests/test_ci_workflow.py; the
+    # `static` job's no-skip step is what makes skipping there a failure.
+    raise unittest.SkipTest(
+        f"the container-boundary checks need PyYAML ({exc}); "
+        "install it with: python3 -m pip install PyYAML"
+    ) from None
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:

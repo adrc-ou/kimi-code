@@ -14,6 +14,7 @@ up as a warm machine days later and never as a red line here.
 
 from __future__ import annotations
 
+import importlib
 import os
 import re
 import shutil
@@ -290,6 +291,20 @@ class SuiteOrderIndependenceTests(unittest.TestCase):
 
     SHARED = ("tests.test_local_proxy", "tests.test_model_proxy")
 
+    def setUp(self):
+        # Both suites now skip themselves when the proxy's dependencies are absent, and a skip is
+        # exactly the case where there is no shared state to protect: neither file's tests ran, in
+        # either order. Saying so is the point -- an unconditional pass here would claim a proof
+        # that never happened, and an unconditional failure would blame the host for a prerequisite
+        # it was never asked to install.
+        try:
+            importlib.import_module("aiohttp")
+        except ImportError as exc:
+            raise unittest.SkipTest(
+                "the shared-state premise needs both proxy suites to actually run, and neither "
+                f"does without aiohttp ({exc}); install what proxy/requirements.in pins"
+            ) from None
+
     def _run(self, modules: tuple[str, ...]) -> None:
         result = subprocess.run(
             [sys.executable, "-m", "unittest", *modules],
@@ -298,11 +313,21 @@ class SuiteOrderIndependenceTests(unittest.TestCase):
             text=True,
             timeout=300,
         )
+        # The original message asserted a leak whatever had happened, which sent whoever hit it on
+        # a hunt for an unpaired `patch().start()` when the actual cause was an uninstalled
+        # prerequisite. Name the evidence that is there, and keep the tail either way.
+        stderr = result.stderr
+        unimportable = "ModuleNotFoundError" in stderr or "ImportError" in stderr
+        cause = (
+            "one of the modules could not be imported, which is a missing test prerequisite "
+            "rather than an ordering leak"
+            if unimportable
+            else "a test left state behind for the next one"
+        )
         self.assertEqual(
             result.returncode,
             0,
-            f"{modules} failed in this order; a test left state behind for the next one:\n"
-            f"{result.stderr[-2500:]}",
+            f"{modules} failed in this order; {cause}:\n{stderr[-2500:]}",
         )
 
     def test_both_orders_of_the_shared_proxy_suites_pass(self):

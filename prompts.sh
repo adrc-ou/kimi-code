@@ -67,6 +67,12 @@ require_running_stack() {
   }
 }
 
+# How many of the newest wire logs --live reads out of the container. The report it prints takes
+# the newest `profile.bind` per audience and the newest tool schema per agent, so the window has to
+# be wide enough to reach back past sessions that never used a subagent, and narrow enough that a
+# volume holding months of history costs a handful of files rather than everything on it.
+LIVE_SESSION_LOGS=12
+
 # Same transport as the automatic job in start.sh, so a hand-run refresh and an unattended one
 # produce a byte-identical cache file. The bundle only exists inside the image, hence exec.
 extract_literals() {
@@ -96,19 +102,37 @@ case "${mode}" in
   live)
     harness_compose_files
     require_running_stack
-    # The copied home holds conversation text, so it is staged under the instance directory,
-    # removed on the way in, and removed again whatever the report returns.
+    # Newest first, capped, and read out by name rather than by directory. The Kimi home is a volume
+    # nothing prunes, so a `cp` of it carries every session this machine has ever run across the
+    # container boundary -- measured at 2.5 GB over 53,044 files -- in order to parse the handful of
+    # records that hold the newest prompt per audience. The cap stays well above one session on
+    # purpose: a lane the operator has not exercised today is still reported, from the last session
+    # that did, and the report prints the age of the record it used. `|| true` belongs inside the
+    # substitution for the same reason it does in start.sh: this script also runs under
+    # `harness_traps`, and a refused exec must stay a refusal rather than a reported failure.
+    logs=$(harness_compose exec -T kimi-agent python3 /opt/kimi-runtime/tools/session_logs.py \
+      --home "${KIMI_AGENT_HOME}" --limit "${LIVE_SESSION_LOGS}" 2>/dev/null || true)
+    live_paths=()
+    while IFS= read -r live_line; do
+      [[ -n "${live_line}" ]] && live_paths+=("${live_line}")
+    done <<<"${logs}"
     staging="${HARNESS_RUNTIME_DIR}/prompt-sessions"
     status=0
+    # The staged logs hold conversation text, so the tree is put under the instance directory,
+    # removed on the way in, and removed again whatever the report returns.
     rm -rf -- "${staging}"
-    if harness_compose cp kimi-agent:/home/agent/.kimi-code "${staging}"; then
+    if [[ ${#live_paths[@]} -eq 0 ]]; then
+      echo "the container named no session logs; is the session still starting?" >&2
+      status=1
+    elif mkdir -p -- "${staging}" && chmod 700 "${staging}" \
+        && harness_copy_logs "${KIMI_AGENT_HOME}" "${staging}" "${live_paths[@]}"; then
       python3 tools/prompt_measure.py \
         --report \
         --sessions-dir "${staging}" \
         --plan "${HARNESS_RUNTIME_DIR}/model-policy.json" \
         --history "${HARNESS_RUNTIME_DIR}/prompt-measurements.jsonl" || status=$?
     else
-      echo "the container would not give up its agent home; is the session still starting?" >&2
+      echo "the container would not give up the session logs it named." >&2
       status=1
     fi
     rm -rf -- "${staging}"

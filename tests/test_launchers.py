@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -56,6 +57,72 @@ bash -c 'printf "%s\\n" "$HARNESS_PLATFORM" "$HARNESS_DOCKER_PLATFORM" "$HARNESS
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.splitlines(),
                                  [host, platform, f"kimi-code-linux-{asset}.tar.gz"])
+
+    def warn(self, *, system, pinned, server_arch, docker_fails=False):
+        """The arch notice, from the real ``harness_warn_arch_mismatch``, on a stubbed daemon.
+
+        Run under ``set -e`` and ``set -E`` because that is the state of the shell that calls it:
+        ``start.sh`` has already installed the launcher's traps by then, so a refusal from the
+        daemon has to be absorbed inside the function rather than becoming an exited launch.
+        """
+        script = '''
+set -euo pipefail
+set -E
+trap 'echo "ERR-TRAP" >>"${TEST_TRAPS}"' ERR
+trap 'echo "EXIT-TRAP" >>"${TEST_TRAPS}"' EXIT
+source "$TEST_ROOT/tools/runtime.sh"
+uname() { case "$1" in -s) echo "$TEST_SYSTEM";; -m) echo "$TEST_MACHINE";; esac; }
+docker() { if [[ "$*" == "info --format {{.Architecture}}" ]]; then
+             [[ "$TEST_DOCKER_FAILS" == true ]] && return 1; echo "$TEST_SERVER_ARCH"; return 0;
+           fi; return 1; }
+HARNESS_DOCKER_PLATFORM="$TEST_PINNED"
+harness_warn_arch_mismatch
+'''
+        with tempfile.TemporaryDirectory() as scratch:
+            traps = str(Path(scratch) / "traps")
+            result = subprocess.run(
+                ["bash", "-c", script], capture_output=True, text=True, check=False,
+                env={**os.environ, "TEST_ROOT": str(ROOT), "TEST_SYSTEM": system,
+                     "TEST_MACHINE": "x86_64" if pinned.endswith("amd64") else "arm64",
+                     "TEST_PINNED": pinned, "TEST_SERVER_ARCH": server_arch,
+                     "TEST_TRAPS": traps,
+                     "TEST_DOCKER_FAILS": str(docker_fails).lower()})
+            # True whatever the case: the launcher calls this under `set -e` with its ERR trap
+            # armed, so a refusal the function does not absorb becomes a dead launch.
+            self.assertEqual(result.returncode, 0, f"{result.stderr}\n{result.stdout}")
+            fired = Path(traps).read_text().splitlines() if Path(traps).exists() else []
+            self.assertNotIn("ERR-TRAP", fired, "the launcher's ERR trap fired for a diagnostic")
+            return result
+
+    def test_an_emulated_stack_is_named_instead_of_just_running_slow(self):
+        # An x86-translated shell on Apple silicon pins every container to linux/amd64 and the VM
+        # runs them under emulation; the operator sees a harness that got slower for no reason.
+        result = self.warn(system="Darwin", pinned="linux/amd64", server_arch="aarch64")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("emulated", result.stderr)
+        self.assertIn("Rosetta", result.stderr)
+
+    def test_a_native_match_stays_silent(self):
+        for pinned, server_arch in (("linux/arm64", "aarch64"), ("linux/arm64", "arm64"),
+                                    ("linux/amd64", "x86_64"), ("linux/amd64", "amd64")):
+            with self.subTest(pinned=pinned, server_arch=server_arch):
+                result = self.warn(system="Darwin", pinned=pinned, server_arch=server_arch)
+                self.assertEqual("", result.stderr, result.stdout)
+
+    def test_an_off_host_or_unreadable_daemon_prose_says_nothing(self):
+        # Linux and WSL2 run containers natively in their own distro or VM, and a daemon that will
+        # not answer -- or answers with something this cannot classify -- must not add a warning to
+        # a launch. The launcher's own test stub returns empty here, which is this case too.
+        for system, pinned, server_arch, fails in (
+                ("Linux", "linux/amd64", "aarch64", False),
+                ("Darwin", "linux/amd64", "", False),
+                ("Darwin", "linux/amd64", "riscv64", False),
+                ("Darwin", "linux/amd64", "aarch64", True)):
+            with self.subTest(system=system, server_arch=server_arch, docker_fails=fails):
+                result = self.warn(system=system, pinned=pinned, server_arch=server_arch,
+                                   docker_fails=fails)
+                self.assertEqual("", result.stderr, result.stdout)
+                self.assertEqual(result.returncode, 0)
 
     def test_unsupported_host_stops_before_selecting_an_image(self):
         result = self.detect("Linux", "riscv64")
@@ -1294,11 +1361,16 @@ class MeasurementJobTrapTests(unittest.TestCase):
 
     def test_a_refused_container_poll_stays_inside_its_own_job(self):
         launcher = (ROOT / "start.sh").read_text()
-        # The two container paths the poll expands are launcher globals, so the window has to start
-        # with them: extracted without them the job fails on `set -u` before it ever reaches the
-        # refused exec, and the test would be measuring its own fixture.
-        job = launcher[launcher.index("KIMI_AGENT_HOME="):]
+        # The function needs the two container paths its caller normally provides: the home from
+        # tools/runtime.sh and the baseline from start.sh itself. Supplied here rather than sourced,
+        # so the fixture stays hermetic -- and so that a missing one fails on `set -u` loudly at the
+        # poll rather than silently before it.
+        job = launcher[launcher.index("MEASURE_BASELINE="):]
         job = job[: job.index("\n}\n") + 3]
+        # Read out of tools/runtime.sh rather than repeated here: it is the path the real launcher
+        # expands, and a fixture with its own copy of it would keep passing after the two diverged.
+        agent_home = re.search(r"(?m)^KIMI_AGENT_HOME=(\S+)$",
+                               (ROOT / "tools/runtime.sh").read_text()).group(1)
         with tempfile.TemporaryDirectory() as home:
             runtime = Path(home) / "runtime"
             traps = Path(home) / "traps.log"
@@ -1311,6 +1383,7 @@ trap 'echo "EXIT-TRAP ${{BASHPID}}" >>"{traps}"' EXIT
 echo "MAIN ${{BASHPID}}" >>"{traps}"
 HARNESS_RUNTIME_DIR="{runtime}"
 PROMPT_IMAGE_ID=fixture-image
+KIMI_AGENT_HOME="{agent_home}"
 mkdir -p "{runtime}"
 harness_compose() {{
   printf 'AT-CALL ERR=[%s] EXIT=[%s]\\n' "$(trap -p ERR)" "$(trap -p EXIT)" >>"{traps}"

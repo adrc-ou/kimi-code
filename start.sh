@@ -42,6 +42,9 @@ harness_init
 echo "Workspace: ${WORKSPACE_PATH}"
 harness_warn_env_migration
 docker info >/dev/null || { echo "Docker is not ready. Start Docker Desktop and retry." >&2; exit 1; }
+# Cheap, and the only place it is cheap to be: an emulated stack is slower from the first build, and
+# the slowness reads as a harness problem rather than as a shell reporting the wrong CPU.
+harness_warn_arch_mismatch
 
 MODULE_PIDS=()
 MODULE_SESSION_FILES=()
@@ -52,6 +55,9 @@ MODULE_SESSION_FILES=()
 LOCAL_LLM_PIDS=()
 COMPOSE_PID=""
 PROMPT_MEASURE_PID=""
+# The Kimi bundle scan runs on its own after readiness, so that `cleanup` can still reach it: the
+# measurement job waits on the operator's first prompt and is unrelated to it.
+PROMPT_BUNDLE_PID=""
 DEEP_CHECK_PID=""
 TUI_BUSY_PID=""
 # Two processes exist only while the board is on screen: the collector that carries host facts into
@@ -112,12 +118,12 @@ cleanup() {
   if [[ -s "${watchdog_log:-/nonexistent}" ]]; then
     cat "${watchdog_log}"
   fi
-  for pid in ${MODULE_PIDS[@]+"${MODULE_PIDS[@]}"} ${LOCAL_LLM_PIDS[@]+"${LOCAL_LLM_PIDS[@]}"} "${COMPOSE_PID}" "${PROMPT_MEASURE_PID}" "${DEEP_CHECK_PID}" "${KEEPWAKE_PID}" "${TUI_BUSY_PID}" "${SNAPSHOT_PID}" "${MODULE_WATCH_PID}"; do
+  for pid in ${MODULE_PIDS[@]+"${MODULE_PIDS[@]}"} ${LOCAL_LLM_PIDS[@]+"${LOCAL_LLM_PIDS[@]}"} "${COMPOSE_PID}" "${PROMPT_MEASURE_PID}" "${PROMPT_BUNDLE_PID}" "${DEEP_CHECK_PID}" "${KEEPWAKE_PID}" "${TUI_BUSY_PID}" "${SNAPSHOT_PID}" "${MODULE_WATCH_PID}"; do
     if [[ -n "${pid}" ]]; then
       kill "${pid}" 2>/dev/null || true
     fi
   done
-  for pid in ${MODULE_PIDS[@]+"${MODULE_PIDS[@]}"} ${LOCAL_LLM_PIDS[@]+"${LOCAL_LLM_PIDS[@]}"} "${COMPOSE_PID}" "${PROMPT_MEASURE_PID}" "${DEEP_CHECK_PID}" "${KEEPWAKE_PID}" "${TUI_BUSY_PID}" "${SNAPSHOT_PID}" "${MODULE_WATCH_PID}"; do
+  for pid in ${MODULE_PIDS[@]+"${MODULE_PIDS[@]}"} ${LOCAL_LLM_PIDS[@]+"${LOCAL_LLM_PIDS[@]}"} "${COMPOSE_PID}" "${PROMPT_MEASURE_PID}" "${PROMPT_BUNDLE_PID}" "${DEEP_CHECK_PID}" "${KEEPWAKE_PID}" "${TUI_BUSY_PID}" "${SNAPSHOT_PID}" "${MODULE_WATCH_PID}"; do
     if [[ -n "${pid}" ]]; then
       wait "${pid}" 2>/dev/null || true
     fi
@@ -533,7 +539,9 @@ PY
 # ./prompts.sh --extract, so a hand-run refresh and an automatic one produce the same file.
 #
 # Bounded and silent on failure. A cold cache only matters to a prompt that quotes a literal, and
-# render_runtime reports that case by name rather than substituting anything wrong.
+# render_runtime reports that case by name rather than substituting anything wrong. The scan costs
+# about seven CPU-seconds in the container, so it is started after readiness rather than during the
+# cold start, and its retries are a safety net for that exec, not a poll for the bundle.
 cache_kimi_literals() {
   local log="${HARNESS_RUNTIME_DIR}/prompt-measure.log"
   local cache="${HARNESS_RUNTIME_DIR}/kimi-prompts"
@@ -566,11 +574,12 @@ cache_kimi_literals() {
 #
 # The Kimi home is a named volume that nothing prunes, so every session this machine has ever run
 # is still inside it, and exporting that directory whole costs more at each launch rather than a
-# fixed amount. The wire logs are all that is ever read from it, so the job streams just the ones
-# this launch wrote, through one exec, rather than the home they live in. The transport is the
-# archive stream `extension-state-init` uses in the other direction: a `-T` exec carries no tty,
-# so tar's bytes arrive unaltered.
-KIMI_AGENT_HOME=/home/agent/.kimi-code
+# fixed amount. The wire logs are all that is ever read from it, so the job names the ones this
+# launch wrote with `tools/session_logs.py` and copies those alone with `harness_copy_logs`, which
+# is also what `./prompts.sh --live` now does -- one selector and one transport, so the two readers
+# cannot drift into disagreeing about which files hold the answer. `KIMI_AGENT_HOME` itself comes
+# from `tools/runtime.sh`, shared with `./prompts.sh`.
+#
 # The boundary between this launch and everything before it, stated as a file rather than a time.
 # The marker and the logs it dates are both inside the container, so host and VM clock skew cannot
 # move it, and the container's tmpfs is empty at the start of every launch, so no session inherits
@@ -578,6 +587,11 @@ KIMI_AGENT_HOME=/home/agent/.kimi-code
 # already holds a profile.bind record, so a poll over all of them answers before anyone has typed
 # anything, and the number it brings back describes a previous launch.
 MEASURE_BASELINE=/tmp/kimi-prompt-measure-baseline
+# A ceiling on the copy rather than an expected count: one launch can write a log per agent, and a
+# swarm at full fan-out is the widest honest case. Past it the newest logs win, which is the right
+# way to lose a measurement and the only way to guarantee the copy stays small whatever Kimi's
+# layout does next.
+MEASURE_MAX_LOGS=32
 
 measure_prompts_after_first_request() {
   # This body disarms the launcher's traps, and it is only safe to do that because its one call
@@ -596,37 +610,37 @@ measure_prompts_after_first_request() {
   local log="${HARNESS_RUNTIME_DIR}/prompt-measure.log"
   local staging="${HARNESS_RUNTIME_DIR}/prompt-sessions"
   local prefs="${HARNESS_RUNTIME_DIR}/prompt-context.json"
-  local attempt line options written
+  local attempt baselined="" line options written
   local -a paths=()
   # The first prompt is the only moment a profile.bind record exists, and nobody knows when the
   # operator will send it, so this waits on a deadline rather than assuming. Three seconds times
   # sixty attempts, and a number that never lands costs a log line and nothing else.
   local poll_seconds=3 poll_attempts=60
   : >"${log}" && chmod 600 "${log}"
-  # Concurrent by intent: the measurement loop has its own patience, so waiting for the bundle
-  # never costs the token figures their chance to land in this session.
-  cache_kimi_literals &
   for ((attempt = 1; attempt <= poll_attempts; attempt++)); do
     sleep "${poll_seconds}"
+    # The baseline is set on the first iteration whose exec answers, because the container need not
+    # accept one the instant this job starts. Whichever iteration that is, no session of this
+    # launch can predate an exec that succeeded, and the marker and the logs dated against it are
+    # both inside the container, so the comparison never depends on the host's clock.
+    if [[ -z "${baselined}" ]] && harness_compose exec -T kimi-agent /bin/sh -c \
+        "[ -f ${MEASURE_BASELINE} ] || touch ${MEASURE_BASELINE}" >>"${log}" 2>&1; then
+      baselined=yes
+    fi
+    [[ -n "${baselined}" ]] || continue
     # Poll with exec rather than by copying: a copy carries conversation content and is only worth
-    # making once a record actually exists. The one exec both asks the question and names the
-    # answers, and it names them relative to the Kimi home - the shape the tar below lists and the
-    # shape prompt_measure's `sessions/*/*/agents/*/wire.jsonl` glob reads - by stripping that home
-    # off the front rather than by reconstructing it. `-r` matters: an empty result must not leave
-    # xargs running grep against the exec's own stdin. The marker is created here rather than before
-    # the loop because the container need not accept an exec the instant this job starts; whichever
-    # iteration first gets an answer sets the boundary, and no session of this launch can predate an
-    # exec that succeeded.
+    # making once a record actually exists. The selection -- newest first, this launch only, then
+    # read the survivors for the record type -- is tools/session_logs.py's, because `./prompts.sh
+    # --live` needs the same answer from the same tree and it prints paths relative to the home so
+    # whatever `harness_copy_logs` unpacks lands where prompt_measure's glob reads it.
     #
     # `|| true` belongs inside the substitution rather than around the assignment: the whole point
     # is that the failing command is never the last thing its subshell runs, whichever version of
     # bash is reading it. Nothing is lost by not telling "the container refused" apart from "no
     # record yet", because an empty answer means ask again either way, and both are already logged.
-    written=$(harness_compose exec -T kimi-agent /bin/sh -c \
-      "[ -f ${MEASURE_BASELINE} ] || touch ${MEASURE_BASELINE}; \
-find ${KIMI_AGENT_HOME}/sessions -name wire.jsonl -newer ${MEASURE_BASELINE} -print0 \
-| xargs -0 -r grep -l '\"profile.bind\"' 2>/dev/null \
-| sed 's|^${KIMI_AGENT_HOME}/||'" 2>>"${log}" || true)
+    written=$(harness_compose exec -T kimi-agent python3 /opt/kimi-runtime/tools/session_logs.py \
+      --home "${KIMI_AGENT_HOME}" --newer-than "${MEASURE_BASELINE}" \
+      --require '"profile.bind"' --limit "${MEASURE_MAX_LOGS}" 2>>"${log}" || true)
     [[ -n "${written}" ]] || continue
     paths=()
     while IFS= read -r line; do
@@ -634,21 +648,18 @@ find ${KIMI_AGENT_HOME}/sessions -name wire.jsonl -newer ${MEASURE_BASELINE} -pr
     done <<<"${written}"
     options=$(shasum -a 256 "${prefs}" 2>/dev/null | cut -c1-12 || true)
     rm -rf -- "${staging}"
-    # The archive is written inside the staging directory and unpacked from there, so no pipeline
-    # component can fail in a subshell of its own and a truncated stream simply fails the extract
-    # rather than measuring half a tree. Both files live under `${staging}`, which `cleanup` already
-    # removes unconditionally, so a job killed mid-copy leaves nothing holding conversation text on
-    # the host beyond the life of the launch.
     if mkdir -p -- "${staging}" && chmod 700 "${staging}" \
-        && harness_compose exec -T kimi-agent tar -cf - -C "${KIMI_AGENT_HOME}" -- "${paths[@]}" \
-            >"${staging}/measure.tar" 2>>"${log}" \
-        && tar -xf "${staging}/measure.tar" -C "${staging}" 2>>"${log}"; then
-      rm -f -- "${staging}/measure.tar"
+        && harness_copy_logs "${KIMI_AGENT_HOME}" "${staging}" "${paths[@]}"; then
       python3 tools/prompt_measure.py \
         --sessions-dir "${staging}" \
         --plan "${HARNESS_RUNTIME_DIR}/model-policy.json" \
         --out "${HARNESS_RUNTIME_DIR}/prompt-measurements.jsonl" \
         --image "${PROMPT_IMAGE_ID:-unknown}" --prefs "${options:-default}" >>"${log}" 2>&1
+    else
+      # A named log that would not stream is a session directory Kimi removed between the poll and
+      # the copy, or a truncated archive. Both are worth a line: without one, a missing measurement
+      # is indistinguishable from a launch where nobody sent a prompt.
+      echo "prompt measurement skipped: ${#paths[@]} log(s) named, none streamed" >>"${log}"
     fi
     # The tree holds conversation text, so it leaves the host filesystem the same way it arrived.
     rm -rf -- "${staging}"
@@ -821,7 +832,12 @@ if wait_for_url http://127.0.0.1:5494/api/v1/healthz "" "" 90; then
   [[ "${board_wanted}" == true ]] || echo "Kimi Code: http://127.0.0.1:5494 (workspace ready)"
   warn_stale_prompts
   # Checked before the browser opens, on purpose: a readiness probe that competes with a first
-  # session booting beside it can time out for reasons that say nothing about the service.
+  # session booting beside it can time out for reasons that say nothing about the service. The pass
+  # prints its own header, but it prints it from inside the container, so this says what the wait
+  # is for before the boundary is crossed: since `compose up`'s output moved to a log the operator
+  # has watched this window blank, with the Docker virtual machine the only thing showing that
+  # anything was happening at all.
+  echo "Checking services from inside the agent container..."
   service_pass quick || true
   echo "Full service check runs in ${SERVICE_SETTLE_SECONDS}s; verdict: ${HARNESS_RUNTIME_DIR}/service-check.log"
   # Detached from the terminal on purpose: the job runs while the operator is already working, and
@@ -839,6 +855,14 @@ if wait_for_url http://127.0.0.1:5494/api/v1/healthz "" "" 90; then
   DEEP_CHECK_PID=$!
   # Selected local models were installed, sized, and validated before Compose.
   python3 tools/open_kimi_browser.py docker compose --env-file "${root}/.env" "${HARNESS_COMPOSE_FILES[@]}" || true
+  # The bundle scan is seven seconds of CPU inside the container, and its output is read by the
+  # *next* launch's renderer and by `./prompts.sh --live`, never by the window it used to sit in.
+  # It belongs after readiness for the same reason the checks were pulled off the cold start: while
+  # Kimi, Serena's language server and a browser are all coming up, the queue is the scarce thing.
+  # Tracked, because a job the launcher forgets is a job that outlives the stack it was exec'ing
+  # into; it is deliberately absent from MODULE_PIDS, which the watchdog treats as failures.
+  cache_kimi_literals >>"${HARNESS_RUNTIME_DIR}/prompt-measure.log" 2>&1 &
+  PROMPT_BUNDLE_PID=$!
 else
   echo "Kimi web did not become ready for workspace registration; inspect ${compose_log}." >&2
   exit 1

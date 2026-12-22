@@ -294,6 +294,18 @@ def assemble(root, runtime, modules, workspace):
         if not isinstance(document.get("exceptions"), list):
             raise ValueError("service-check-exceptions.json needs an exceptions list")
     write_json(target / "service-check-exceptions.json", document)
+    # One file out of `proxy/`, and deliberately one. `tools/policy.py` resolves the plan schema
+    # versions through `../proxy/local_engine_contract.py` because launcher, proxy and engine worker
+    # all read that vocabulary and only the proxy may pull in aiohttp; inside the agent container
+    # `../proxy` does not exist, so every in-container importer of `policy` -- `prompt_context`, and
+    # through it `kimi_prompts.py` -- died on ModuleNotFoundError until this line staged it. The
+    # module is standard library alone, which is what makes it shareable; `model_proxy.py` stays
+    # where it belongs, and the assets volume carries no proxy.
+    shared = root / "proxy" / "local_engine_contract.py"
+    if not shared.is_file():
+        raise ValueError(f"missing shared engine vocabulary: {shared}")
+    (target / "proxy").mkdir()
+    shutil.copy2(shared, target / "proxy" / shared.name)
     for module in modules:
         initialize(workspace, module.get("workspace_directories", []))
     if __package__:

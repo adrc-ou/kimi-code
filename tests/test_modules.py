@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -27,6 +28,12 @@ class ModuleTests(unittest.TestCase):
         """
         shutil.copytree(ROOT / "runtime", root / "runtime")
         (root / "tools").mkdir()
+        # One file of the proxy's, because it is the one part of that directory the agent container
+        # is given: `tools/policy.py` resolves the plan schema versions through `../proxy`, and the
+        # assembly refuses to complete without it rather than staging a tree that cannot import.
+        (root / "proxy").mkdir()
+        shutil.copy2(ROOT / "proxy" / "local_engine_contract.py",
+                     root / "proxy" / "local_engine_contract.py")
         workspace = root / "workspace"
         initialize(workspace)
         runtime = root / ".local/runtime/test"
@@ -190,6 +197,61 @@ class ModuleTests(unittest.TestCase):
         self.assertEqual(json.loads(
             (self.runtime / "assets" / "service-check-exceptions.json").read_text(
                 encoding="utf-8"))["exceptions"][0]["service"], "context7")
+
+    def test_the_shared_engine_vocabulary_reaches_the_container(self):
+        """`tools/policy.py` reads `../proxy`, and the container had no `proxy` to read.
+
+        Every in-container importer of `policy` -- `prompt_context`, and through it
+        `kimi_prompts.py`, which is how a session's own prompt literals get cached -- died on
+        ``ModuleNotFoundError: No module named 'local_engine_contract'`` until this file was staged.
+        It failed quietly because the only launcher that called it was a best-effort background job.
+        """
+        shutil.copytree(ROOT / "tools", self.root / "tools", dirs_exist_ok=True)
+        assemble(self.root, self.runtime, discover(self.root), self.workspace)
+        staged = self.runtime / "assets" / "proxy" / "local_engine_contract.py"
+        self.assertTrue(staged.is_file(), "the agent's policy vocabulary is not staged")
+        self.assertFalse((self.runtime / "assets" / "proxy" / "model_proxy.py").exists(),
+                         "the proxy itself, with its aiohttp dependency, stays out of the image")
+
+        # And the assertion that reproduces the failure: import the staged `policy` from a tree
+        # imitating /opt/kimi-runtime, with nothing else of this checkout on the path.
+        import importlib.util
+
+        with tempfile.TemporaryDirectory() as mirror_name:
+            mirror = Path(mirror_name) / "kimi-runtime"
+            shutil.copytree(self.runtime / "assets", mirror)
+            path = str(mirror / "tools")
+            sys.path.insert(0, path)
+
+            def load(name):
+                # A cached vocabulary module would let the second attempt pass on the first's
+                # import, so each load starts from an empty slot.
+                sys.modules.pop("local_engine_contract", None)
+                spec = importlib.util.spec_from_file_location(name, mirror / "tools" / "policy.py")
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                return module
+
+            try:
+                self.assertTrue(load("staged_policy").PLAN_SCHEMA_VERSION,
+                                "the staged tree resolved its own ../proxy")
+                shutil.rmtree(mirror / "proxy")
+                # Without this, a previous import of this checkout's own `policy` has already put
+                # `<root>/proxy` on sys.path -- and this repo's workspace *has* a proxy directory,
+                # so the unstaged import would resolve through the checkout and prove nothing. The
+                # container has no such entry; this is what makes the second half a real refusal.
+                sys.path[:] = [entry for entry in sys.path if Path(entry).name != "proxy"]
+                with self.assertRaises(ModuleNotFoundError):
+                    load("unstaged_policy")
+            finally:
+                sys.path.remove(path)
+                sys.modules.pop("local_engine_contract", None)
+
+    def test_a_missing_engine_vocabulary_refuses_the_assembly(self):
+        shutil.copytree(ROOT / "tools", self.root / "tools", dirs_exist_ok=True)
+        (self.root / "proxy" / "local_engine_contract.py").unlink()
+        with self.assertRaisesRegex(ValueError, "missing shared engine vocabulary"):
+            assemble(self.root, self.runtime, discover(self.root), self.workspace)
 
     def test_a_malformed_exceptions_document_refuses_the_assembly(self):
         # A suppression document that cannot be read must stop the launch rather than stage nothing:

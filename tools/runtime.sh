@@ -323,6 +323,69 @@ harness_prompt_image_id() {
   docker image inspect "adrc-kimi-agent:${HARNESS_IMAGE_SUFFIX}" --format '{{.Id}}' 2>/dev/null || true
 }
 
+# Warn when the containers this launch pins to one CPU while Docker's VM runs another.
+#
+# `harness_platform` chooses `linux/arm64` or `linux/amd64` from `uname -m`, which is the right
+# answer and also the answer an x86-translated shell on Apple silicon gets wrong: a terminal running
+# under Rosetta, or an Intel Homebrew python in `PATH`, reports x86_64, so every image in the stack
+# is built and run for amd64 on an arm64 virtual machine and executed under emulation. Startup, the
+# service checks and every MCP server get several times slower, and nothing in the harness says why.
+# The daemon knows its own architecture, so this compares the two and says it out loud -- a notice,
+# never a refusal: an amd64 host genuinely is amd64, and an operator who wants emulation anyway is
+# entitled to a slow launch.
+harness_warn_arch_mismatch() {
+  [[ "$(uname -s)" == Darwin ]] || return 0
+  local server wanted found
+  # `|| true` inside the substitution, not around the assignment: this runs in the launcher's main
+  # shell, where `harness_traps` has `set -e` and `set -E` live, and a command substitution that
+  # dies of a refused daemon is how a launch gets torn down by its own diagnostics.
+  server=$(docker info --format '{{.Architecture}}' 2>/dev/null || true)
+  case "${server}" in
+    aarch64|arm64) found=arm64 ;;
+    x86_64|amd64) found=amd64 ;;
+    *) return 0 ;;
+  esac
+  wanted=${HARNESS_DOCKER_PLATFORM#linux/}
+  [[ -n "${wanted}" && "${wanted}" != "${found}" ]] || return 0
+  printf '%sThis shell reports %s, so containers are pinned to %s, but Docker'\''s VM is %s.\n' \
+    "$(harness_sgr warn)" "$(uname -m)" "linux/${wanted}" "${found}" >&2
+  printf '%sEvery container will run emulated and startup will be slow. Launch from an %s\n' \
+    "$(harness_sgr warn)" "${found}" >&2
+  printf 'shell (a Terminal without "Open using Rosetta", and an arch-matched python3 in PATH).%s\n' \
+    "$(harness_sgr reset)" >&2
+}
+
+# The agent's Kimi home *as seen inside the container*: one named volume, mounted at this path by
+# `compose.yaml`, which also declares it as the `KIMI_CODE_HOME` the agent itself runs with. Every
+# host-side reader that has to name a path inside the container uses this, because the two entry
+# points that read session logs (`./start.sh` and `./prompts.sh --live`) must ask about the same
+# tree rather than each trusting its own string.
+KIMI_AGENT_HOME=/home/agent/.kimi-code
+
+# Copy named files out of the agent's Kimi home into a host directory, in one exec.
+#
+# `compose cp` of the home itself is the obvious way to read session state, and it is the wrong one:
+# the home is a named volume that nothing prunes, so every session the machine has ever run rides
+# along -- measured at 2.5 GB over 53,044 files on a harness a few weeks old, streamed across the
+# container boundary, written to the host, parsed for two records, and deleted. Both readers of
+# session logs therefore ask `tools/session_logs.py` which files they want and call this for those
+# paths alone.
+#
+# The archive is written inside `${staging}` and unpacked from there, so nothing is left behind even
+# when the copy dies: `${staging}` is under the instance directory, which the launch sweep already
+# removes. `-T` carries no tty, so tar's bytes arrive unaltered -- the same transport
+# `extension-state-init` uses in the other direction.
+harness_copy_logs() {
+  local home=$1 staging=$2 status=0
+  shift 2
+  [[ $# -gt 0 ]] || return 1
+  local archive="${staging}/.logs.tar"
+  harness_compose exec -T kimi-agent tar -cf - -C "${home}" -- "$@" >"${archive}" 2>/dev/null \
+    && tar -xf "${archive}" -C "${staging}" 2>/dev/null || status=$?
+  rm -f -- "${archive}"
+  return "${status}"
+}
+
 # Launcher colour, from the same semantic roles tools/tui/caps.py gives the interactive screens:
 # `error` is bold red, `warn` yellow, `dim` the recessive second plan. That file documents that a
 # message never carries its meaning on colour alone, so every caller here pairs the paint with a

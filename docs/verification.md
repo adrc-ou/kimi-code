@@ -16,13 +16,18 @@ runs, and a green result means nothing about fair-use enforcement.
 2. After Kimi web becomes reachable, the launcher prints a quick service check
    and then runs the full check unattended in the background once the stack has
    settled. Both probe from inside the agent container, so DNS, networking, TLS
-   and file permissions match the agent's environment.
+   and file permissions match the agent's environment. They differ in one thing:
+   the quick pass opens no local MCP server, because Kimi has already started one
+   of each and a second copy means a second browser and a second language-server
+   index while the container is still coming up. The full pass probes those too,
+   and its report replaces the quick one, so every server is checked on every
+   launch — the split is about when, not whether.
 3. Read every result:
 
    | Result | Meaning |
    | --- | --- |
    | `PASS` | The named check succeeded. Read the description for its scope. |
-   | `SKIP` | The MCP server is disabled. It was not tested. |
+   | `SKIP` | Nothing was attempted, so nothing was tested: the MCP server is disabled, or it is a local stdio server and this was the quick pass, which leaves those to the full pass. |
    | `SETUP` | The server runs but needs configuration, such as Serena project activation, or it declares a bearer variable the environment leaves empty and Kimi will not mount it. |
    | `MANUAL` | Authentication must be checked in Kimi, such as an OAuth connection. |
    | `FAIL` | The service failed, timed out, rejected credentials, or returned an unexpected tool/schema response. |
@@ -343,8 +348,10 @@ To authenticate anyway:
 4. Ask Kimi to resolve a library and query its documentation. The automatic test covers
    resolution; test `query-docs` separately with the returned library ID.
 
-The quick check reports `SETUP`, not `PASS`, for any server that declares a bearer variable
-the environment leaves empty, so the keyless default cannot regress into an unmounted server
+The quick check reports `SETUP`, not `PASS`, for any hosted server that declares a
+bearer variable the environment leaves empty. (A local server is `SKIP`ped by the
+quick pass entirely, and the full pass is the one that reports its `SETUP`.) So the
+keyless default cannot regress into an unmounted server
 without saying so.
 
 No local `npx` installation is needed. See [Context7's official setup](https://github.com/upstash/context7#installation).

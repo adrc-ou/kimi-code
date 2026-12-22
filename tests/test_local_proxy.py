@@ -7,7 +7,18 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from aiohttp import web
+try:
+    from aiohttp import web
+except ImportError as exc:  # pragma: no cover - the host has no proxy dependencies installed
+    # A bare module-level import failure becomes one reported *error* that replaces every test in
+    # the file, so a host that merely lacks a test prerequisite reads as a suite with one broken
+    # test. Skipping names what to install instead -- the same shape tests/test_ui_inflight.py
+    # already uses. The `static` job's no-skip step is what keeps this honest in CI, because a
+    # `try`-wrapped import is deliberately invisible to hard_imports in tests/test_ci_workflow.py.
+    raise unittest.SkipTest(
+        f"the proxy cannot be exercised without its dependencies ({exc}); install what "
+        "proxy/requirements.in pins to run these tests"
+    ) from None
 
 from tests import test_model_proxy as fixtures
 

@@ -221,6 +221,13 @@ services:
       KIMI_CODE_HOME: /home/agent/.kimi-code
       XDG_CONFIG_HOME: /home/agent/.cache/config
 
+      # How much session history the agent volume keeps, read by the readiness step that registers
+      # this workspace. Unset or 0 keeps everything, which is the behaviour this harness had until
+      # the volume was measured at 2.5 GB; anything else prunes only logs, never project files, and
+      # always keeps the newest session per workspace. Passed through from the host bootstrap like
+      # every other machine-tuned choice, so the operator decides in one place.
+      HARNESS_STATE_RETENTION_DAYS: "${HARNESS_STATE_RETENTION_DAYS:-0}"
+
       # virtiofs intermittently reports the workspace root itself as owned by uid 0 rather than the
       # squashed agent uid, so git concludes a root-owned repository is being operated by a stranger
       # and aborts with "detected dubious ownership". Only `status` shows it in practice, because it

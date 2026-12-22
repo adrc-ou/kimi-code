@@ -109,6 +109,32 @@ UNREPAIRABLE = {
 #: quoted key name, which is how the web-search gap was found.
 BUILTIN_SERVICES = ("kimi-web", "model-proxy", "search", "local-tools")
 
+#: What the quick pass says about a local server it deliberately did not open. Kimi starts its own
+#: stdio servers, so there is no running instance to ask: proving one from the launcher means
+#: starting a *second* one, and the two heaviest of them launch a browser and index the workspace
+#: with a language server -- the same work the container is doing for the first time at that exact
+#: moment. The readiness-window pass therefore limits itself to what needs no new process, and the
+#: delayed full pass probes every server against a settled stack and replaces this report.
+DEFERRED_DETAIL = "local stdio server started by Kimi; probed by the full pass"
+DEFERRED_WHY = (
+    "the quick pass deliberately starts no second copy of a server Kimi has already started; the "
+    "full pass probes it once the stack has settled, and its result replaces this report"
+)
+
+
+def deferred_in_quick_pass(server) -> bool:
+    """Whether one configured server is a local process to be left to the full pass.
+
+    Keyed on the transport rather than on a list of names, so a module that later ships a heavy
+    stdio server is covered by the same rule instead of spawning during readiness. A server reached
+    over HTTP costs a request and not a process, and stays in both passes: the reviewed-interface
+    comparison the launcher is trusted to make before the browser opens is about those servers.
+
+    Called only for the launcher's quick pass. A hand-run `--compatibility-only` reading is an
+    operator asking what every server publishes, and nobody is cold-starting anything while it runs.
+    """
+    return "command" in server
+
 
 class NeedsSetup(Exception):
     """A reachable server needs operator configuration before it is useful."""
@@ -384,7 +410,11 @@ async def mcp_probe(name, config, full, contract=None, evidence=None, compatibil
         detail = f"MCP initialized; {len(names)} configured tools discovered"
         detail += "; " + result["detail"]
         # A server that answers its own tool calls is not yet one that can do its job: Chromium
-        # has to actually start, and Serena's language servers have to have come up.
+        # has to actually start, and Serena's language servers have to have come up. Both are local
+        # stdio servers, which the quick pass defers outright (see deferred_in_quick_pass), so in
+        # practice this branch is how those two are proven -- in the full pass, against a settled
+        # stack. The explicit name test is kept because a hosted server given a recipe later would
+        # be worth proving before the browser opens, when proving it costs a request.
         call = SMOKE_CALLS.get(name) if not compatibility_only and (
             full or name in {"chrome-devtools", "serena"}
         ) else None
@@ -687,12 +717,24 @@ def main():
                             **repair_advice("mcp", name, "SKIP"),
                             "compatibility": {"verdict": "skipped"}})
         elif server.get("auth") == "oauth" or name == "nvidia-cuda-docs":
+            # Ahead of the deferral below on purpose: an OAuth connection is something no pass will
+            # ever test, so the sentence telling the operator to check it in Kimi belongs in the
+            # first thing they read rather than 45 seconds later in a log.
             print(f"MANUAL MCP {name}: verify OAuth connection in Kimi /mcp", flush=True)
             manual = True
             results.append({"kind": "mcp", "name": name, "status": "MANUAL",
                             "detail": "OAuth connection is checked in Kimi",
                             **repair_advice("mcp", name, "MANUAL", server),
                             "compatibility": {"verdict": "manual"}})
+        elif not args.full and not args.compatibility_only and deferred_in_quick_pass(server):
+            # Advice written here rather than asked of repair_advice, because that function's SKIP
+            # reason is "disabled in the MCP configuration" -- true of a disabled server, and a
+            # false statement about one this pass chose to leave for the settled stack.
+            print(f"SKIP  MCP {name}: {DEFERRED_DETAIL}", flush=True)
+            results.append({"kind": "mcp", "name": name, "status": "SKIP",
+                            "detail": DEFERRED_DETAIL, "repair": "skipped",
+                            "why": DEFERRED_WHY,
+                            "compatibility": {"verdict": "skipped"}})
         else:
             jobs.append(("mcp", name))
     failed = False

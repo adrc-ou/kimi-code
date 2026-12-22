@@ -264,16 +264,21 @@ class ConfigurationTests(unittest.TestCase):
         launcher = (ROOT / "start.sh").read_text()
         job = launcher[launcher.index("measure_prompts_after_first_request()"):]
         job = job[: job.index("\n}\n") + 3]
-        self.assertLess(job.index("profile.bind"), job.index("tar -cf -"), "poll before copying")
-        self.assertLess(job.index("tar -cf -"), job.index("prompt_measure.py"))
+        self.assertLess(job.index("profile.bind"), job.index("harness_copy_logs"),
+                        "poll before copying")
+        self.assertLess(job.index("harness_copy_logs"), job.index("prompt_measure.py"))
         self.assertLess(job.index("prompt_measure.py"), job.rindex("rm -rf"), "copy is deleted")
         for absent in ("compose cp", "cp kimi-agent:"):
             with self.subTest(export=absent):
                 self.assertNotIn(absent, job, "the home directory must stay in the container")
-        self.assertIn("-newer ${MEASURE_BASELINE}", job, "the wait is this launch's, not any's")
+        self.assertIn('--newer-than "${MEASURE_BASELINE}"', job,
+                      "the wait is this launch's, not any session's")
         self.assertIn("[ -f ${MEASURE_BASELINE} ] || touch ${MEASURE_BASELINE}", job)
-        self.assertIn('find ${KIMI_AGENT_HOME}/sessions -name wire.jsonl', job)
-        self.assertIn('-C "${KIMI_AGENT_HOME}" -- "${paths[@]}"', job, "only the logs that answered")
+        self.assertIn("/opt/kimi-runtime/tools/session_logs.py", job,
+                      "one selector for both readers of this tree")
+        self.assertIn('--require \'"profile.bind"\'', job)
+        self.assertIn('harness_copy_logs "${KIMI_AGENT_HOME}" "${staging}" "${paths[@]}"', job,
+                      "only the logs that answered")
         # And nothing in it may reach the launcher's own traps, which is what made a refused poll
         # fatal: `harness_traps` sets `set -E`, so the job inherits the ERR trap that reports a
         # failure and the EXIT trap that stops the stack, and it polls a container that is not up
@@ -285,7 +290,16 @@ class ConfigurationTests(unittest.TestCase):
         # job runs: neither a command substitution nor a pipeline component counts as tested on
         # every bash this launcher has to survive.
         self.assertIn('2>>"${log}" || true)', job, "inside the substitution, not outside it")
-        self.assertNotIn("| tar -xf -", job, "the archive lands in a file, then unpacks")
+        # One transport, defined once. Both entry points that read session logs used to open their
+        # own path out of the container, which is how one of them ended up exporting the entire
+        # volume while the other did not; a second `tar` in either script means the sharing broke.
+        for script in ("start.sh", "prompts.sh"):
+            with self.subTest(script=script):
+                self.assertNotIn("tar -cf", (ROOT / script).read_text())
+        shared = (ROOT / "tools/runtime.sh").read_text()
+        self.assertEqual(shared.count("tar -cf -"), 1, "harness_copy_logs owns the archive stream")
+        self.assertIn("KIMI_AGENT_HOME=/home/agent/.kimi-code", shared,
+                      "one name for the home both entry points read")
         self.assertIn("--plan \"${HARNESS_RUNTIME_DIR}/model-policy.json\"", job)
         self.assertIn("prompt-measurements.jsonl", job)
         # A finished measurement job is not a crashed module: the watchdog at the end of start.sh
@@ -294,6 +308,11 @@ class ConfigurationTests(unittest.TestCase):
         killed = launcher[launcher.index("cleanup() {"): launcher.index("trap cleanup EXIT")]
         self.assertIn('"${PROMPT_MEASURE_PID}"', killed)
         self.assertEqual(killed.count("PROMPT_MEASURE_PID"), 2, "kill and wait")
+        # The bundle scan is a job of the launcher now, not an orphan inside another job, so
+        # `cleanup` has to be able to reach it -- and reaching it is not the same as treating a
+        # finished scan as a failed module launch.
+        self.assertIn('"${PROMPT_BUNDLE_PID}"', killed)
+        self.assertEqual(killed.count("PROMPT_BUNDLE_PID"), 2, "kill and wait")
         # The history persists; the scratch tree and its log do not. The static name ledger now
         # lives in tools/runtime.sh so that both ends of a launch sweep the same list, which means
         # this property spans two files and has to be read from both.

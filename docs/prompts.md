@@ -703,8 +703,8 @@ same drawing through the panel's own `--plain`, so a launch that cannot ask stil
 what it applied.
 
 `--live` is the only mode that leaves the harness's own composition and reads Kimi's: it
-copies the agent's Kimi home out of the container, parses every `profile.bind` record in
-every session log, and prints the three-region split per audience, any residual `${`, and
+copies the newest session wire logs out of the container, parses every `profile.bind`
+record among them, and prints the three-region split per audience, any residual `${`, and
 the delta against the same record from the previous launch. It reads
 `prompt-measurements.jsonl` and writes nothing to it - appending is the deferred job in
 `start.sh`, which runs the same parse unattended after the first request, so history
@@ -712,16 +712,25 @@ accumulates whether or not anyone asks. The copy holds conversation text, so it 
 before and after whatever else happens, and nothing under
 `.local/runtime/<instance>/prompt-sessions` is meant to survive the command.
 
-Only `--live` exports the home. The deferred job in `start.sh` streams the wire logs it
-actually parses, and only the ones written since a marker file it touches inside the
-container on its first successful exec: the home is a volume nothing prunes, so a
-whole-directory export carries every session the machine has ever run, and the date test is
-what keeps the job waiting for *this* launch rather than matching a record from the last one.
-Both sides of that comparison run in the container, so host and VM clock skew cannot move it.
+Neither reader exports the home directory, and both use one selector and one transport to
+avoid it. `tools/session_logs.py` answers inside the container which wire logs the caller
+should read - newest first, capped, so a volume holding months of history costs a handful
+of files - and `harness_copy_logs` in `tools/runtime.sh` streams exactly those paths out in
+one exec. The automatic job passes a marker file as its bound as well: the launcher touches
+it on the container's first successful exec, so "newer than the marker" means "written
+during this launch", which is the only version of the question worth asking. Without it the
+job matched a `profile.bind` record from a session that ended weeks ago, answered three
+seconds into the launch instead of after the first request, and measured the wrong session.
+Both sides of that comparison are read inside the container, so host and VM clock skew
+cannot move it.
 
 `--extract` writes `kimi-prompts/literals.json`, which is what makes `${kimi.*}` resolvable
 on the next launch. Until that file exists a `${kimi.*}` reference is reported rather than
-guessed at, and `start.sh` refreshes it unattended after every build.
+guessed at, and `start.sh` refreshes it unattended once the stack is ready. That
+scan reads Kimi's 182 MB bundle and costs about seven CPU-seconds inside the
+container, so it starts after readiness rather than during the cold start it would
+otherwise compete with; its output is read by the next launch's renderer and by
+`--live`, never by the window it runs in.
 
 Both the panel and `start.sh` compare the documents on disk against
 `prompt-sources.json`, the digest record the renderer leaves beside the pair it staged,

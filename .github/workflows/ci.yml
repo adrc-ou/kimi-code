@@ -63,6 +63,32 @@ jobs:
             echo '::error::launcher tests skipped rather than executing; they must run in CI'
             exit 1
           fi
+      # Five suites skip themselves when a test prerequisite is missing, naming the install command
+      # in the skip reason: the proxy suites need aiohttp, and the two that read the workflow and the
+      # reviewed MCP manifest need PyYAML. That is the right answer on a laptop -- an import error
+      # there replaces every test in the file with one red line that blames neither package -- and the
+      # wrong answer here, where a skipped suite is fair-use or workflow-integrity coverage that left
+      # the build green. For PyYAML nothing else would notice: `hard_imports` in
+      # tests/test_ci_workflow.py deliberately ignores `try`-wrapped imports, so wrapping it takes the
+      # package off that check's mandatory list (aiohttp stays on it, through two ComfyUI suites that
+      # still import it bare). This step is the counterpart for all five suites, and it has to run
+      # through discovery: an import-time SkipTest only reports as a skip that way, and naming the
+      # module turns it into a traceback whose exit status looks like a broken test.
+      - name: Run the prerequisite-dependent suites with no skips
+        run: |
+          for suite in test_ci_workflow test_isolated_python_modules test_local_proxy \
+                       test_model_proxy test_proxy_recovery; do
+            out="$(python -m unittest discover -s tests -p "$suite.py" -v 2>&1)" || {
+              printf '%s\n' "$out"
+              exit 1
+            }
+            printf '%s\n' "$out" | tail -n 3
+            if printf '%s\n' "$out" | grep -qE '^(OK|FAILED) \(.*skipped'; then
+              echo "::error::$suite skipped rather than executing; its pip prerequisite is missing" \
+                "from the install step above, and the coverage it retires is invisible while green"
+              exit 1
+            fi
+          done
       - run: python -m compileall -q proxy scripts search-adapter tests tools modules container
       - run: ruff check .
       - run: python scripts/check_locks.py
