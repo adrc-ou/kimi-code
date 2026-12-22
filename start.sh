@@ -580,6 +580,19 @@ KIMI_AGENT_HOME=/home/agent/.kimi-code
 MEASURE_BASELINE=/tmp/kimi-prompt-measure-baseline
 
 measure_prompts_after_first_request() {
+  # This body disarms the launcher's traps, and it is only safe to do that because its one call
+  # site backgrounds it: `foo &` runs in a subshell, so what follows affects the job and not the
+  # launch. The reason it has to be done at all is that `harness_traps` turns on `set -E`, so this
+  # job inherits both the ERR trap that prints "Harness failed" and the EXIT trap that is `cleanup`
+  # - and `cleanup` stops the stack. A shell that does not carry "its status is being tested" into
+  # a command substitution or a pipeline component, which is every bash before 4.4 and therefore
+  # the /usr/bin/bash that macOS still ships, treats a poll that fails because the container has
+  # not started yet as a fatal error in the substitution's own subshell. That subshell then runs
+  # the inherited EXIT trap, and a launch three seconds old is torn down by its own token
+  # accounting, once per retry, with no way for the operator to see what took it away. Tests cover
+  # both halves: the failing poll staying quiet, and this function keeping its `&`.
+  set +e
+  trap - ERR EXIT INT TERM
   local log="${HARNESS_RUNTIME_DIR}/prompt-measure.log"
   local staging="${HARNESS_RUNTIME_DIR}/prompt-sessions"
   local prefs="${HARNESS_RUNTIME_DIR}/prompt-context.json"
@@ -604,24 +617,33 @@ measure_prompts_after_first_request() {
     # the loop because the container need not accept an exec the instant this job starts; whichever
     # iteration first gets an answer sets the boundary, and no session of this launch can predate an
     # exec that succeeded.
-    if ! written=$(harness_compose exec -T kimi-agent /bin/sh -c \
+    #
+    # `|| true` belongs inside the substitution rather than around the assignment: the whole point
+    # is that the failing command is never the last thing its subshell runs, whichever version of
+    # bash is reading it. Nothing is lost by not telling "the container refused" apart from "no
+    # record yet", because an empty answer means ask again either way, and both are already logged.
+    written=$(harness_compose exec -T kimi-agent /bin/sh -c \
       "[ -f ${MEASURE_BASELINE} ] || touch ${MEASURE_BASELINE}; \
 find ${KIMI_AGENT_HOME}/sessions -name wire.jsonl -newer ${MEASURE_BASELINE} -print0 \
 | xargs -0 -r grep -l '\"profile.bind\"' 2>/dev/null \
-| sed 's|^${KIMI_AGENT_HOME}/||'"); then
-      continue
-    fi
+| sed 's|^${KIMI_AGENT_HOME}/||'" 2>>"${log}" || true)
     [[ -n "${written}" ]] || continue
+    paths=()
     while IFS= read -r line; do
       [[ -n "${line}" ]] && paths+=("${line}")
     done <<<"${written}"
-    options=$(shasum -a 256 "${prefs}" 2>/dev/null | cut -c1-12)
+    options=$(shasum -a 256 "${prefs}" 2>/dev/null | cut -c1-12 || true)
     rm -rf -- "${staging}"
-    mkdir -p -- "${staging}" && chmod 700 "${staging}"
-    # One stream, listing only the logs that answered. pipefail is what makes a failed exec on the
-    # container side reach this test rather than leaving a truncated tree to be measured.
-    if harness_compose exec -T kimi-agent tar -cf - -C "${KIMI_AGENT_HOME}" -- "${paths[@]}" \
-        | tar -xf - -C "${staging}"; then
+    # The archive is written inside the staging directory and unpacked from there, so no pipeline
+    # component can fail in a subshell of its own and a truncated stream simply fails the extract
+    # rather than measuring half a tree. Both files live under `${staging}`, which `cleanup` already
+    # removes unconditionally, so a job killed mid-copy leaves nothing holding conversation text on
+    # the host beyond the life of the launch.
+    if mkdir -p -- "${staging}" && chmod 700 "${staging}" \
+        && harness_compose exec -T kimi-agent tar -cf - -C "${KIMI_AGENT_HOME}" -- "${paths[@]}" \
+            >"${staging}/measure.tar" 2>>"${log}" \
+        && tar -xf "${staging}/measure.tar" -C "${staging}" 2>>"${log}"; then
+      rm -f -- "${staging}/measure.tar"
       python3 tools/prompt_measure.py \
         --sessions-dir "${staging}" \
         --plan "${HARNESS_RUNTIME_DIR}/model-policy.json" \

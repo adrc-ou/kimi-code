@@ -1280,5 +1280,76 @@ class DashboardHandoffTests(unittest.TestCase):
         self.assertNotIn("Press Ctrl-C to stop everything", self.START)
 
 
+class MeasurementJobTrapTests(unittest.TestCase):
+    """The backgrounded token-accounting job may never reach the launcher's teardown.
+
+    It inherits ``set -E`` from ``harness_traps`` plus the ERR trap that reports a failure and the
+    EXIT trap that is ``cleanup``, which stops the stack - and it polls a container that is not
+    running yet on purpose. On a bash that does not carry "its status is being tested" into a
+    command substitution or a pipeline component, that refused poll is fatal inside the
+    substitution's own subshell, and the subshell then runs the inherited EXIT trap. The launch is
+    taken down by its own measurement, once per retry. This runs the launcher's real function with
+    a refused ``harness_compose`` and reads back the trap state at the moment of the call.
+    """
+
+    def test_a_refused_container_poll_stays_inside_its_own_job(self):
+        launcher = (ROOT / "start.sh").read_text()
+        # The two container paths the poll expands are launcher globals, so the window has to start
+        # with them: extracted without them the job fails on `set -u` before it ever reaches the
+        # refused exec, and the test would be measuring its own fixture.
+        job = launcher[launcher.index("KIMI_AGENT_HOME="):]
+        job = job[: job.index("\n}\n") + 3]
+        with tempfile.TemporaryDirectory() as home:
+            runtime = Path(home) / "runtime"
+            traps = Path(home) / "traps.log"
+            events = Path(home) / "events.log"
+            script = f"""
+set -euo pipefail
+set -E
+trap 'echo "ERR-TRAP ${{BASHPID}}" >>"{traps}"' ERR
+trap 'echo "EXIT-TRAP ${{BASHPID}}" >>"{traps}"' EXIT
+echo "MAIN ${{BASHPID}}" >>"{traps}"
+HARNESS_RUNTIME_DIR="{runtime}"
+PROMPT_IMAGE_ID=fixture-image
+mkdir -p "{runtime}"
+harness_compose() {{
+  printf 'AT-CALL ERR=[%s] EXIT=[%s]\\n' "$(trap -p ERR)" "$(trap -p EXIT)" >>"{traps}"
+  echo 'service "kimi-agent" is not running' >&2
+  echo poll >>"{events}"
+  return 1
+}}
+cache_kimi_literals() {{ :; }}
+{job}
+measure_prompts_after_first_request &
+job_pid=$!
+# The job's first poll is three seconds in, so the wait is generous and exits on the event:
+# a slow runner must not turn this into a verdict about its own scheduling.
+for _ in $(seq 1 60); do
+  if grep -q poll "{events}" 2>/dev/null; then break; fi
+  sleep 0.25
+done
+kill "${{job_pid}}" 2>/dev/null || true
+wait "${{job_pid}}" 2>/dev/null || true
+exit 0
+"""
+            result = subprocess.run(["/bin/bash", "-c", script], capture_output=True,
+                                    text=True, timeout=90, check=False)
+            recorded = traps.read_text().splitlines() if traps.exists() else []
+            lines = [line for line in recorded if line.startswith("AT-CALL")]
+            # The job got as far as polling, so what follows is a verdict about a refused exec and
+            # not about a script that never reached one.
+            self.assertTrue(lines, f"no poll recorded: {result.stderr}")
+            self.assertNotIn("Harness failed", result.stderr)
+            self.assertEqual([], [line for line in recorded if line.startswith("ERR-TRAP")],
+                             "a refused poll must not report a harness failure")
+            main = [line.split()[1] for line in recorded if line.startswith("MAIN ")][0]
+            self.assertEqual([f"EXIT-TRAP {main}"],
+                             [line for line in recorded if line.startswith("EXIT-TRAP")],
+                             "the job ran cleanup, which stops the stack")
+            for line in lines:
+                self.assertEqual("AT-CALL ERR=[] EXIT=[]", line,
+                                 "the poll must run with both launcher traps disarmed")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -274,6 +274,18 @@ class ConfigurationTests(unittest.TestCase):
         self.assertIn("[ -f ${MEASURE_BASELINE} ] || touch ${MEASURE_BASELINE}", job)
         self.assertIn('find ${KIMI_AGENT_HOME}/sessions -name wire.jsonl', job)
         self.assertIn('-C "${KIMI_AGENT_HOME}" -- "${paths[@]}"', job, "only the logs that answered")
+        # And nothing in it may reach the launcher's own traps, which is what made a refused poll
+        # fatal: `harness_traps` sets `set -E`, so the job inherits the ERR trap that reports a
+        # failure and the EXIT trap that stops the stack, and it polls a container that is not up
+        # yet by design. Disarming them is only safe inside a subshell, so the `&` at the one call
+        # site is part of the same property and is asserted with it.
+        self.assertIn("set +e\n  trap - ERR EXIT INT TERM", job)
+        self.assertIn("\nmeasure_prompts_after_first_request &\n", launcher)
+        # A failing command has to be an operand of a test, never the last thing a subshell of this
+        # job runs: neither a command substitution nor a pipeline component counts as tested on
+        # every bash this launcher has to survive.
+        self.assertIn('2>>"${log}" || true)', job, "inside the substitution, not outside it")
+        self.assertNotIn("| tar -xf -", job, "the archive lands in a file, then unpacks")
         self.assertIn("--plan \"${HARNESS_RUNTIME_DIR}/model-policy.json\"", job)
         self.assertIn("prompt-measurements.jsonl", job)
         # A finished measurement job is not a crashed module: the watchdog at the end of start.sh
