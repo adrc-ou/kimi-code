@@ -362,9 +362,9 @@ the footer *"across at most `rows` lines, marking whatever it still had to drop"
 `layout.py`'s clipping carries the same rule into its docstring: an ellipsis is the
 only honest rendering of content that does not fit.
 
-The quiet corollary: **holding space is not wasted space.** The ALARMS card renders its
-calm artwork at zero alarms rather than vanishing, because a card that appears and
-disappears is M8 violated through the back door. And the degradation order is declared,
+The quiet corollary: **holding space is not wasted space.** The ALARMS card renders its calm artwork
+at zero alarms, and IN FLIGHT its own at zero requests, rather than vanishing, because a card that
+appears and disappears is M8 violated through the back door. And the degradation order is declared,
 not improvised: `board.py`'s `KEYS` ladder is four rungs — nine legend entries, then
 seven, then three, then two — which is the shape this principle wants, missing only the
 rule that the same table must be the one that dispatches the keys (M18).

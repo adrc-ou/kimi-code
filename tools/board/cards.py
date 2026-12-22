@@ -159,7 +159,13 @@ ALARMS_NOW = [
     ("subagent permits", ("5 of 5   3 queued", "5/5   3 queued", "3 queued"), 51),
     ("context budget", ("226k of 332k reserved", "226k/332k", "226k/332k"), 8)]
 CALM_ART = "hills"       # the gallery at the bottom of each preview page picks from one
-CALM_QUIET = "41m"       # how long it has been since an alarm last fired
+FLIGHT_ART = "pad"       # IN FLIGHT's own pick, for the reason given beside the art itself
+#: Seconds the mock board has gone without an alarm, and without a request. Both are figures rather
+#: than the sentences they become on screen, because a duration written in its finished form is a
+#: format no live board ever printed: the fold produces the seconds, and `ui.units.duration` is the
+#: one ladder that turns them into words.
+CALM_QUIET = 2460.0
+FLIGHT_IDLE = 480.0
 CAP_FRAC = .681          # share of the in-flight pool reserved right now
 # Whether a per-request bar draws the empty part of its row.
 #
@@ -224,7 +230,6 @@ class BoardProps:
     lanes: tuple
     alarms: tuple
     calm_art: str
-    calm_quiet: str
     calm_ink: str
     images: object
     token: str = TOKEN_TEXT
@@ -288,6 +293,18 @@ class BoardProps:
     #: The board's own sight, one `SourceSight` per source it polls. Carried because the
     #: widgets, not the alarms list, are what has to say "this figure has no live input".
     sight: tuple = ()
+    #: Which picture IN FLIGHT wears when no request is running. Beside `calm_art` rather than
+    #: sharing it: both cards hold their space with art, and the space each is holding means
+    #: something different. Presentation, like the rest of the `calm_*` fields, so the live path
+    #: takes the fixture's value and no source has to report one.
+    flight_art: str = FLIGHT_ART
+    #: How long the alarm list and the request table have each been empty, in seconds, as the fold
+    #: observed it -- the two ages the idle marks print. Unlike the `calm_*` presentation fields
+    #: these are state: `props_from_model` takes them from `DashboardModel.alarms_quiet_at` and
+    #: `.requests_idle_at`, and a `None` here means the board has no watch to report, which the
+    #: cards paint as no age rather than as `0s`.
+    alarms_quiet_seconds: float | None = None
+    requests_idle_seconds: float | None = None
 
 
 
@@ -443,9 +460,10 @@ def props_from_model(model, at: float | None = None) -> BoardProps:
     painters never learn whether they are drawing a captured payload or a live one, so the code path
     an operator sees in a replay test is the code path that runs for real.
 
-    `calm_*` is presentation, not state, and stays with the fixtures. `tests/test_ui_replay.py`
-    asserts which fields this function is responsible for, so a later reader cannot tell whether a
-    placeholder is pending work or finished work.
+    `calm_art` and `calm_ink` are presentation, not state, and stay with the fixtures; the two calm
+    *ages* do not, because a duration is a fact about what this board has watched.
+    `tests/test_ui_replay.py` asserts which fields this function is responsible for, so a later
+    reader cannot tell whether a placeholder is pending work or finished work.
     """
     fixtures = props_from_fixtures()
     instant = at if at is not None else time.monotonic()
@@ -506,7 +524,14 @@ def props_from_model(model, at: float | None = None) -> BoardProps:
         # with the session or not at all.
         agent_lane=(model.session.agent_lane if model.session and model.session.agent_lane
                     else ""),
-        calm_quiet=fixtures.calm_quiet,
+        # Both ages come from the fold's watch. Copying the fixtures' calm figure across -- which
+        # is what this line used to do -- was how a live board printed "quiet for 41m" for a whole
+        # session, next to requests it had counted idle itself. A model with no folded instant gives
+        # `None`, and the cards paint that as no age row rather than as the placeholder or a zero.
+        alarms_quiet_seconds=(None if model.alarms_quiet_at is None
+                              else instant - model.alarms_quiet_at),
+        requests_idle_seconds=(None if model.requests_idle_at is None
+                               else instant - model.requests_idle_at),
     )
 
 
@@ -527,7 +552,9 @@ def props_from_fixtures() -> BoardProps:
             "kimi-agent", "model-proxy", "searxng", "search-adapter",
             "searxng-init", "state-init")),
         calm_art=CALM_ART,
-        calm_quiet=CALM_QUIET,
+        flight_art=FLIGHT_ART,
+        alarms_quiet_seconds=CALM_QUIET,
+        requests_idle_seconds=FLIGHT_IDLE,
         calm_ink=CALM_INK,
         # The eviction figures the approved picture shows. This was once the only fact type on props
         # that the live path also filled, which is why the comment singled it out; every figure
@@ -1069,10 +1096,27 @@ def layout_columns(iw, cols, gap=1):
 def d_requests(cv, x, y, w, h, g, p):
     REQUESTS, BAR_MODE, BAR_COLS = p.requests, p.bar_mode, p.bar_cols
     total = len(REQUESTS)
+    # The count is how many requests the table is summarising, which the rows themselves cannot say
+    # once the width ladder clips them. It arrives with the first request and leaves with the last,
+    # so a bare title means the mark below is doing the talking.
     ix, iy, iw, ih = card(cv, x, y, w, h, g,
-                          title=f"{g['req']} IN FLIGHT" + (f" {total}" if total > 4 else "")
+                          title=f"{g['req']} IN FLIGHT" + (f" {total}" if total else "")
                           + _sight_marker(p, "requests"), accent=AMB)
     last = y + h - 3
+    idle = p.requests_idle_seconds
+    if not total and idle is not None and not sight.unseen(p, "requests"):
+        # Nothing is in flight, the source that would name one is answering, and this board has been
+        # watching long enough to say how long. An empty table then holds its space with the same
+        # device ALARMS uses -- appearing and vanishing moves the board (M8, M16) -- but its own
+        # picture, because "nothing is happening" and "nothing is wrong" are not one sentence. Each
+        # failing condition keeps the plain empty table on screen instead: a proxy that is not
+        # replying owes the board no evidence of idleness, and a board that has folded nothing yet
+        # is waiting rather than idle. A *late* or *incomplete* answer is neither -- it reported its
+        # table -- so the mark paints with its caveat already in the title strip.
+        try:
+            return calm_mark(cv, ix, iy, iw, y + h - 2, p.flight_art, g, p, flight_calm(p))
+        finally:
+            cv.pop()
     # rank = keep priority; the lowest is sacrificed first. A number you cannot
     # attribute to a request is useless, so identity outranks prose and width.
     # carried is the first to go because the bar is that same ratio already drawn;
@@ -1134,7 +1178,11 @@ def d_requests(cv, x, y, w, h, g, p):
         slowest = max(waits, key=lambda r: float(r[3].rstrip("s")))
         facts += [[f"{len(waits)} waiting", f"{len(waits)} wait"],
                   [f"longest {slowest[3]}", slowest[3]]]
-    facts += [["admission p99 12.2s", "p99 12.2s", "p99"]]
+    # No admission-latency figure closes this line. The card used to append "admission p99 12.2s" to
+    # every frame, a number no source has ever reported: the proxy's block carries counters, and its
+    # per-request rows carry each one's own wait, but nothing anywhere holds a session percentile.
+    # So on a live board that column was the mock fixture talking about a stack it had not measured
+    # -- the same rule the alarm table holds, that a figure with no field behind it does not exist.
     # the note sits under the last row it describes, not at the bottom of the card:
     # a gap between the title and the line that explains it reads as a broken table
     if facts:
@@ -1239,7 +1287,54 @@ def d_lanes(cv, x, y, w, h, g, p):
     cv.pop()
 
 
-def _alarm_sight_line(p, g, iw, iy, last, items):
+# ------------------------------------------------------------------ calm words --
+
+@dataclass(frozen=True)
+class CalmWords:
+    """What one card says around its nothing-to-report art, in its own voice.
+
+    The art is a shared gallery and the wording is not, and each card's sentence has a different
+    room to fit in. `caption` is the rung the art's own caption falls back to when the card is too
+    narrow for it, `foot` is the line under the art, and `fallback` replaces the whole mark when
+    there is no room for art at all. Every one is a ladder, widest first, the shape `longest` reads.
+    """
+
+    foot: tuple[str, ...] = ()
+    caption: tuple[str, ...] = ("all clear",)
+    fallback: tuple[str, ...] = ("clear",)
+
+
+def alarms_calm(p: BoardProps) -> CalmWords:
+    """How ALARMS words its calm, including how long it has lasted on this board's own watch.
+
+    Two things take the age away, and neither takes the mark with it. No fold has yet found the list
+    empty means there is no age to state. And while an input the rules read has gone silent, an
+    empty list is an absence of evidence rather than a finding: it would print "quiet for 12m"
+    two rows above its own `data sources: no live figures`, which is the one contradiction this card
+    cannot afford, since its whole job is telling those two kinds of statement apart.
+    """
+    quiet = p.alarms_quiet_seconds
+    foot = () if quiet is None or not sight.quiet_is_evidence(p) else (
+        f"quiet for {units.duration(quiet)}", "no alarms")
+    return CalmWords(foot=foot, fallback=("no alarms this session", "no alarms", "clear"))
+
+
+def flight_calm(p: BoardProps) -> CalmWords:
+    """How IN FLIGHT words its idleness, and for how long.
+
+    The age is the reason the mark is painted at all: a board that has never folded an answer has no
+    more idea whether the lanes are idle than whether they are busy, and `d_requests` withholds the
+    whole mark on a `None` here rather than opening with an unsupported claim. ALARMS keeps its mark
+    under the same gap because the calm card is the interface's promise that it holds its space; the
+    age is the part that has to be earned.
+    """
+    idle = p.requests_idle_seconds
+    return CalmWords(foot=() if idle is None else (f"idle for {units.duration(idle)}",),
+                     caption=("standing by",),
+                     fallback=("no requests in flight", "nothing in flight", "clear"))
+
+
+def _alarm_sight_line(p, g, iw, iy, last, items, words):
     """The degraded-input row this card can afford, and "" when it cannot afford one.
 
     The section is the board talking about itself, so it gives way before it is drawn at all. The
@@ -1255,7 +1350,7 @@ def _alarm_sight_line(p, g, iw, iy, last, items):
     if items:
         want = len(items) + 1
     else:
-        art = _calm_fit(p.calm_art, g, iw, p)[3] or 1
+        art = _calm_fit(p.calm_art, g, iw, words)[3] or 1
         want = art if art <= avail - 1 else 1
     return "" if avail - 1 < want else line
 
@@ -1264,28 +1359,31 @@ def d_alarms(cv, x, y, w, h, g, p, *, alarms=None):
     """The problems card. An empty list holds its space and marks it, below.
 
     A lost input is not an alarm. The count in the title and the red of the border belong to the
-    operator's workload alone, so `ALARMS none` beside a dead proxy means what it says; what the
-    board cannot see is said in its own row at the bottom of the card, in the same faint ink every
-    other caveat on this board uses, and in full in the modal this card's key opens.
+    operator's workload alone, so a dead proxy leaves that title with nothing in it: no numeral, and
+    no word standing in for one, because `ALARMS none` on a board that cannot see anything was the
+    same page with the meanings reversed. What the board cannot see is said in its own row at the
+    bottom of the card, in the same faint ink every other caveat on this board uses, and in full in
+    the modal this card's key opens.
     """
     art, ALARMS_NOW = p.calm_art, p.alarms
     items = list(ALARMS_NOW if alarms is None else alarms)
+    words = alarms_calm(p)
     # The accent and the title mark are the card's address: a widget that changes
     # colour with its own content is a widget you have to look for instead of one
     # you can glance at. Only the *inside* speaks -- and A/B said the inside stays
     # green when all is clear, because a red calm mark reads as an alarm drawn faintly.
     ix, iy, iw, ih = card(cv, x, y, w, h, g,
-                          title=f"{g['warn']} ALARMS  {len(items) if items else 'none'}",
+                          title=f"{g['warn']} ALARMS" + (f"  {len(items)}" if items else ""),
                           accent=RED, alarm=DANGER if items else None)
     last = y + h - 2
     # card() pushed an inner bound; this widget opened it, so this widget closes it --
     # in a finally, because the calm path and the list path used to each think the other
     # was responsible, and a leaked bound clips every card drawn after it.
-    extra = _alarm_sight_line(p, g, iw, iy, last, items)
+    extra = _alarm_sight_line(p, g, iw, iy, last, items, words)
     try:
         body = last - (1 if extra else 0)
         if not items:
-            used = calm_mark(cv, ix, iy, iw, body, art, g, p)
+            used = calm_mark(cv, ix, iy, iw, body, art, g, p, words)
         else:
             used = alarms_list(cv, ix, iy, iw, body, g, items, p.alarm_acked)
         if extra:
@@ -1295,7 +1393,7 @@ def d_alarms(cv, x, y, w, h, g, p, *, alarms=None):
         cv.pop()
 
 
-def _calm_fit(art, g, iw, p):
+def _calm_fit(art, g, iw, words):
     """What the calm mark would draw at this width, and how much room drawing it wants.
 
     Stated apart from the painting because the card has to know that height *before* it decides
@@ -1303,26 +1401,23 @@ def _calm_fit(art, g, iw, p):
     too narrow for the art at all, which is the mark's own signal to fall back to a single line.
     """
     rows = calm_frame(art, g)
-    spec = CALM[art]
-    cap = longest(max(8, iw), spec["caption"], "all clear")
-    foot = longest(max(8, iw), f"quiet for {p.calm_quiet}   next sweep in 6m",
-                   f"quiet for {p.calm_quiet}", "no alarms")
+    cap = longest(max(8, iw), CALM[art]["caption"], *words.caption)
+    foot = longest(max(8, iw), *words.foot) if words.foot else ""
     need = len(rows) + 1 + bool(cap) + bool(foot)
     return rows, cap, foot, (0 if iw < max(run_width(r) for r in rows) + 2 else need)
 
 
-def calm_mark(cv, ix, iy, iw, last, art, g, p):
-    """Nothing is wrong, and that is worth more than an empty box.
+def calm_mark(cv, ix, iy, iw, last, art, g, p, words):
+    """Nothing to report, and that is worth more than an empty box.
 
-    The card stays in place whether or not it has alarms, so an arriving alarm never
-    shifts the board sideways; the mark is centred in the space the list would have
-    used, with how long things have been quiet under it.
+    The card stays in place whether or not it has rows, so an arriving row never shifts the board
+    sideways; the mark is centred in the space the list would have used, with whatever the card has
+    to say for itself underneath it.
     """
     CALM_INK = p.calm_ink
-    rows, cap, foot, want = _calm_fit(art, g, iw, p)
+    rows, cap, foot, want = _calm_fit(art, g, iw, words)
     if want == 0 or last - iy + 1 < want:
-        cv.fit(ix, iy, longest(iw, "no alarms this session", "no alarms", "clear"),
-               fg=FAINT)
+        cv.fit(ix, iy, longest(iw, *words.fallback), fg=FAINT)
         return dict(rows=0, calm="line")
     top = iy + (last - iy + 1 - want) // 2
     for k, r in enumerate(rows):
@@ -1785,14 +1880,18 @@ def _card_props(name, p):
     capacity card: a key that changes whenever anything changes buys nothing over repainting.
     """
     return {
-        "capacity": (p.capacity_frac, p.rate_series, p.chart_reserve),
+        # `sight` belongs in every key of a card that marks its own title or states a degraded
+        # input, which is all but the module card. A card whose mark can change without its props
+        # changing is a card the cache serves stale -- and since the alarms age is withheld while an
+        # input the rules read has gone silent, that is now a *sentence* rather than one faint word.
+        "capacity": (p.capacity_frac, p.rate_series, p.chart_reserve, p.sight),
         # Every field the card reads, including the eviction facts. A cache key that omits a field
         # the painter uses is worse than no cache: the frame is correct on a cold start and quietly
         # stale forever after, and the golden grids -- which always paint cold -- cannot see it.
-        "throughput": (p.token_series, p.chart_reserve, p.images),
-        "requests": (p.requests, p.bar_mode),
-        "lanes": (p.lanes,),
-        "alarms": (p.alarms, p.calm_art, p.alarm_acked),
-        "stack": (),
+        "throughput": (p.token_series, p.chart_reserve, p.images, p.sight),
+        "requests": (p.requests, p.bar_mode, p.flight_art, p.requests_idle_seconds, p.sight),
+        "lanes": (p.lanes, p.sight),
+        "alarms": (p.alarms, p.calm_art, p.alarm_acked, p.alarms_quiet_seconds, p.sight),
+        "stack": (p.services, p.sight),
         "module": (),
     }[name]

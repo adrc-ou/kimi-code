@@ -418,7 +418,12 @@ class TheLiveBoardReactsToTheReport(KeysReachTheApp):
         self.assertIn("data sources: no live figures", full,
                       "nothing on the board said which input the marks are about")
         self.assertNotIn("no report yet", full, "the internal error string reached the card")
-        self.assertIn("ALARMS  none", full, "a lost input was counted as the operator's problem")
+        # The alarms title carries no count at all: what follows the name is the tab's cap, and no
+        # digit there means no lost input was counted as the operator's own trouble. It has to be a
+        # "no numeral" assertion rather than a "none" one -- the card stopped wording its zero when
+        # the calm mark became the only place emptiness is said.
+        self.assertNotRegex(full, r"ALARMS[^\S\n]*\d",
+                            "a lost input was counted as the operator's problem")
 
 
 class WhenTheBoardHasNoTerminal(unittest.TestCase):

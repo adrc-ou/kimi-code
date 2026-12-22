@@ -479,6 +479,114 @@ class TheBoardFoldsALivePayload(unittest.TestCase):
         self.assertIn("policy-drift", {a.alarm_id for a in board.model.alarms})
 
 
+class TheCalmAgesComeFromTheWatch(unittest.TestCase):
+    """When each empty stretch began, as this board observed it.
+
+    Both ages used to arrive from the mock props -- `CALM_QUIET = "41m"` reached the screen on a
+    live board too, printed beside requests the fold had itself counted idle. Nothing in a proxy
+    reply states when a list *stopped* having things in it, so the figure cannot be read from a
+    payload: it belongs to the fold, which is the only place holding both sides of the transition.
+
+    Each test drives a board on its own clock, because the claim under test is about instants.
+    """
+
+    def setUp(self):
+        # A fixture that is read once per test and then mutilated by it must not be shared.
+        self._report = json.loads(
+            (FIXTURES / "proxy_report_captured.json").read_text(encoding="utf-8"))
+        self.at = [100.0]
+
+    def report(self, **over):
+        doc = json.loads(json.dumps(self._report))
+        doc.update(over)
+        return doc
+
+    def idle_report(self):
+        """The same payload with an empty table, which is what "idle" arrives as.
+
+        Emptying it is not a matter of deleting the `inflight` block: a source that omits a section
+        is not retracting its last answer, so the rows stay and only an answer that says *none*
+        clears them.
+        """
+        return self.report(inflight={"count": 0, "waiting": 0, "requests": []})
+
+    def board(self):
+        return live.LiveBoard((), clock=lambda: self.at[0])
+
+    @staticmethod
+    def ages(model):
+        return (model.alarms_quiet_at, model.requests_idle_at)
+
+    def test_a_board_that_has_not_heard_yet_claims_no_age(self):
+        """The first frame is the state this whole fixture exists to get right.
+
+        Before any reading lands, `alarms` and `requests` are both empty because nothing was ever
+        asked -- which is exactly the shape of a genuinely quiet stack, and the reason neither clock
+        may start on an absence of facts.
+        """
+        board = self.board()
+        self.assertEqual(self.ages(board.model), (None, None))
+        board.apply(Reading(source="proxy", ok=False, error="connection refused"))
+        self.assertEqual(self.ages(board.model), (None, None),
+                         "a poll that did not answer was folded as an empty stack")
+
+    def test_the_first_answer_starts_both_clocks_on_an_empty_board(self):
+        board = self.board()
+        board.apply(Reading(source="proxy", ok=True, value=self.idle_report()))
+        self.assertEqual(self.ages(board.model), (100.0, 100.0))
+
+    def test_a_busy_table_has_no_idle_age_while_the_alarm_list_stays_quiet(self):
+        """The two clocks measure different lists, and one going busy says nothing about the
+        other."""
+        board = self.board()
+        board.apply(Reading(source="proxy", ok=True, value=self.report()))
+        self.assertEqual(self.ages(board.model), (100.0, None))
+
+    def test_the_idle_clock_restarts_after_the_lanes_go_busy(self):
+        board = self.board()
+        board.apply(Reading(source="proxy", ok=True, value=self.idle_report()))
+        self.at[0] = 200.0
+        board.apply(Reading(source="proxy", ok=True, value=self.report()))
+        self.assertIsNone(board.model.requests_idle_at,
+                         "a running request did not stop the idle age")
+        self.assertEqual(board.model.alarms_quiet_at, 100.0,
+                         "a busy lane is not a loud alarm list")
+        self.at[0] = 300.0
+        board.apply(Reading(source="proxy", ok=True, value=self.idle_report()))
+        self.assertEqual(board.model.requests_idle_at, 300.0,
+                         "the second quiet stretch counted from the first")
+
+    def test_an_unchanged_poll_does_not_reset_the_age(self):
+        """The age has to grow while nothing happens, or the row measures the poll interval.
+
+        The board polls once a second; a fold that re-stamped the instant would leave every card
+        reading "idle for 0s" forever, which is the failure a frozen screen would show as success.
+        """
+        board = self.board()
+        board.apply(Reading(source="proxy", ok=True, value=self.idle_report()))
+        self.at[0] = 400.0
+        board.apply(Reading(source="proxy", ok=True, value=self.idle_report()))
+        self.assertEqual(self.ages(board.model), (100.0, 100.0))
+
+    def test_a_firing_alarm_stops_the_calm_clock(self):
+        """No card may age a calm its own rows contradict, in either direction.
+
+        The full allowance is the cheapest way to raise a real alarm from a real payload, and the
+        falsifiable half is the same fold without it: the clock starts, then stops, and would have
+        to be seen not to restart on its own.
+        """
+        board = self.board()
+        board.apply(Reading(source="proxy", ok=True, value=self.idle_report()))
+        self.assertEqual(board.model.alarms_quiet_at, 100.0)
+        busy = self.report()
+        gate = busy["counters"][next(iter(busy["counters"]))]
+        gate["reserved_context"] = gate["context_budget"]
+        self.at[0] = 150.0
+        board.apply(Reading(source="proxy", ok=True, value=busy))
+        self.assertIn("pool-almost-gone", {a.alarm_id for a in board.model.alarms})
+        self.assertIsNone(board.model.alarms_quiet_at)
+
+
 class EventsAreTransitions(unittest.TestCase):
     def test_nothing_changed_produces_no_ticker_line(self):
         model = model_with(1000)

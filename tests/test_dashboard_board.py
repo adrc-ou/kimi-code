@@ -464,13 +464,40 @@ class AnEmptyCardSaysItIsEmpty(unittest.TestCase):
     counters. During that window there is deliberately no alarm (see the grace in
     ``ui.app.live.SOURCE_MEANING``), so the card is the only place the absence can be stated, and a
     silent box leaves the operator to guess between "nothing is running" and "nobody was asked".
+
+    IN FLIGHT is the same case with an artwork instead of a sentence: an empty table is the board's
+    most common state, and it holds that space with a mark of its own -- its own, because "nothing
+    is wrong" and "nothing is happening" are two different things for a picture to say.
     """
 
-    def frame(self, services):
+    NO_DATA = dashboard.SourceSight(
+        source="proxy", state="silent", noun="live figures", lost="no live figures",
+        marker="no data", lost_long="the proxy is not answering", detail="connection refused")
+
+    LATE = dashboard.SourceSight(
+        source="proxy", state="stale", noun="live figures", lost="last answered 45s ago",
+        marker="45s old", lost_long="the proxy has gone quiet", aged="last answered",
+        age_seconds=45.0)
+
+    THIN = dashboard.SourceSight(
+        source="proxy", state="ok", noun="live figures", lost="live figures incomplete",
+        marker="partial", lost_long="the proxy left a figure out", missing=("engines",))
+
+    def frame(self, services, **props_kw):
         import dataclasses
 
-        props = dataclasses.replace(board.props_from_fixtures(), services=services)
+        props = dataclasses.replace(board.props_from_fixtures(), services=services, **props_kw)
         return board.draw_board(160, 48, NF_G, p=props).plain()
+
+    def flight_band(self, out):
+        """The IN FLIGHT card's own rows, at its own width.
+
+        A whole frame at 160 columns carries three cards side by side, so a band cut by character
+        count can match a neighbour's words and report a pass the card never earned.
+        """
+        rows = out.splitlines()
+        start = next(n for n, row in enumerate(rows) if "IN FLIGHT" in row)
+        return "\n".join(row[:60] for row in rows[start:start + 10])
 
     def test_no_services_is_named_rather_than_left_blank(self):
         out = self.frame(())
@@ -483,6 +510,82 @@ class AnEmptyCardSaysItIsEmpty(unittest.TestCase):
         out = self.frame([("kimi-agent", True, 0.0)])
         self.assertIn("kimi-agent", out)
         self.assertNotIn("no container status reported yet", out)
+
+    def test_an_empty_flight_card_holds_its_space_with_a_mark(self):
+        """Zero requests is shown by the art and its age, and not also by a numeral in the title."""
+        out = self.frame(board.props_from_fixtures().services, requests=())
+        band = self.flight_band(out)
+        self.assertIn("nothing on the pad", band)
+        self.assertIn("_/\\_", band, "the mark drew its words and not its picture")
+        self.assertIn("idle for 8m0s", band, "the mark kept its age out of the frame")
+        self.assertNotIn("IN FLIGHT 0", out, "the card counted its own emptiness")
+
+    def test_a_board_that_has_not_polled_yet_is_waiting_rather_than_idle(self):
+        """The first frame has an empty table for the worst reason: nobody was asked.
+
+        `requests_idle_seconds` is None until a fold has found the table empty, which is the only
+        signal separating that frame from a genuinely quiet stack, so the mark holds off and the old
+        table paints -- header, caveat, and all.
+        """
+        out = self.frame(board.props_from_fixtures().services, requests=(),
+                         requests_idle_seconds=None)
+        self.assertNotIn("nothing on the pad", out,
+                         "an unanswered poll was painted as an idle lane")
+        self.assertIn("phase", self.flight_band(out), "the table lost its header too")
+
+    def test_a_late_or_short_answer_still_holds_the_mark(self):
+        """Only silence voids an empty table: an answer that is late, or thin, still answered.
+
+        Gating on the title's mark instead -- the obvious one-liner, and this file's first draft --
+        hid the rocket behind every `partial` a real proxy reports, which on this stack is every
+        single poll: the card fell back to its bare table forever and the idle age was never painted
+        by anything but a test.
+        """
+        for record in (self.LATE, self.THIN):
+            with self.subTest(marker=record.marker):
+                out = self.frame(board.props_from_fixtures().services, requests=(),
+                                 sight=(record,))
+                band = self.flight_band(out)
+                self.assertIn("nothing on the pad", band,
+                              f"a {record.marker} answer voided the mark")
+                self.assertIn("idle for 8m0s", band, "the age went with it")
+                self.assertIn(record.marker, band, "and the caveat it should have kept vanished")
+
+    def test_two_idle_cards_do_not_share_one_picture(self):
+        """Both marks at once, each in its own words.
+
+        Asserted on painted frames rather than on the two props fields, because a change that
+        pointed both cards at the same gallery entry would satisfy a key comparison and put one
+        picture on two cards.
+        """
+        out = self.frame((), requests=(), alarms=())
+        self.assertIn("nothing on the pad", out, "IN FLIGHT wore the alarms card's mark")
+        self.assertIn("a l l   q u i e t", out, "the alarms card lost its own mark")
+
+    def test_a_table_of_one_still_counts_itself(self):
+        """The count is how many requests the card holds, not a flag that the table got long.
+
+        It used to appear only past four rows. The width ladder clips rows at any count -- a card
+        two columns narrower loses its fifth request, not its eleventh -- so a threshold on the
+        number was a promise the card broke at exactly the sizes it cannot show everything.
+        """
+        out = self.frame(board.props_from_fixtures().services,
+                         requests=board.props_from_fixtures().requests[:2])
+        self.assertIn("IN FLIGHT 2", out, "the count stopped below five requests")
+        self.assertNotIn("nothing on the pad", out, "a busy card painted the idle mark")
+
+    def test_the_idle_mark_waits_until_the_board_can_see(self):
+        """An idle card and a blind one are different claims, and only one is art's to make.
+
+        The proxy not answering empties `requests` just as surely as an empty stack does. The mark
+        is withheld there and the title takes its `no data` mark instead, which is the sentence the
+        evidence actually supports.
+        """
+        out = self.frame(board.props_from_fixtures().services, requests=(),
+                         sight=(self.NO_DATA,))
+        self.assertNotIn("nothing on the pad", out,
+                         "a source that did not answer was painted as an idle lane")
+        self.assertIn("IN FLIGHT  ·  no data", out)
 
 class WhatTheBoardCannotSeeIsMarkedRatherThanAlarmed(unittest.TestCase):
     """A lost input is a caveat on a figure, not a condition the operator has to act on.
@@ -531,8 +634,12 @@ class WhatTheBoardCannotSeeIsMarkedRatherThanAlarmed(unittest.TestCase):
 
     def test_the_alarms_count_is_the_operators_trouble_and_nothing_else(self):
         out = self.frame(self.SIGHT)
-        self.assertIn("ALARMS  none", out,
+        # The title says no count at all: what follows the name is the tab's own cap. `ALARMS none`
+        # used to stand in for the zero, and on a frame like this one it was a claim about a board
+        # that could not see anything; the calm mark below the border is where emptiness belongs.
+        self.assertIn(f"ALARMS {NF_G['cap']}", out,
                       "a dead proxy was counted as a condition of the workload")
+        self.assertNotIn("none", out, "the card still words its own zero")
         # Two inputs are degraded, and the heading says so while naming the worst: the count is the
         # reason the row cannot be mistaken for one alarm that has moved cards.
         self.assertIn("data sources (2): no live figures", out,
@@ -543,6 +650,32 @@ class WhatTheBoardCannotSeeIsMarkedRatherThanAlarmed(unittest.TestCase):
         out = self.frame(self.SIGHT, alarms=board.props_from_fixtures().alarms)
         self.assertIn("ALARMS  4", out, "the workload's own alarms stopped being counted")
         self.assertIn("data sources (2): no live figures", out)
+
+    def test_the_calm_age_is_withheld_while_the_board_cannot_see(self):
+        """An empty alarm list is only evidence while the inputs that could fill it are answering.
+
+        Both halves matter. A board that can see says how long it has been quiet; the same board
+        with the proxy dead keeps its mark and drops the age, because `quiet for 12m` sits two rows
+        above its own `data sources: no live figures` -- one card arguing with itself. The mark is
+        the card's own shape; the age is a claim about the stack.
+        """
+        self.assertIn("quiet for", self.frame())
+        blind = self.frame(self.SIGHT)
+        self.assertNotIn("quiet for", blind, "the card aged a calm it had no way to observe")
+        self.assertIn("a l l   q u i e t", blind, "it took the mark down with the age")
+        self.assertIn("data sources (2): no live figures", blind)
+
+    def test_an_input_no_rule_reads_leaves_the_calm_age_alone(self):
+        """The gate is over what the alarm rules actually consult, not over every bad reading.
+
+        A session that stopped reporting its URL says nothing about whether the pool is full, so
+        withholding the age for it would hide a true figure on the strength of an unrelated gap.
+        """
+        gone = dashboard.SourceSight(
+            source="session", state="silent", noun="session details", lost="no session details",
+            marker="no data", lost_long="the session facts are not being reported",
+            detail="no snapshot file")
+        self.assertIn("quiet for", self.frame((gone,)))
 
     def test_a_card_fed_by_two_inputs_marks_the_worse_one_in_any_poll_order(self):
         """STACK reads the host and the proxy, and one mark has to cover both.

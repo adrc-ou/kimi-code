@@ -443,6 +443,15 @@ class DashboardModel:
     #: The board's own recent history, oldest first. Appended by the fold, never by a source: a
     #: source answers "what is true", and only the loop knows *when* it last asked.
     samples: tuple[Sample, ...] = ()
+    #: When the current empty stretch of two lists began, on the board's own watch:
+    #: `alarms_quiet_at` is the instant `alarms` last went to nothing, `requests_idle_at` the
+    #: instant the lanes last went idle. Both are None while the thing they count is not empty, and
+    #: None until a fold has actually had an answer to fold -- because "waiting for the first poll"
+    #: is not the same claim as "quiet" (see :func:`empty`). The age each one buys is therefore
+    #: bounded by what this board has seen, which is the only bound it can honestly state: a board
+    #: that opened twenty seconds ago says "quiet for 20s" and not "all was well before me".
+    alarms_quiet_at: float | None = None
+    requests_idle_at: float | None = None
 
     # -- derivations the view is allowed to ask for ------------------------------------
     @property

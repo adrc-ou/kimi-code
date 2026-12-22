@@ -13,8 +13,8 @@ different question:
 * **the card it affects** marks its own title strip -- `CAPACITY  ·  no data` -- because that is the
   place the operator is already looking at the number that has no input;
 * **the ALARMS card** states the worst loss under a heading that does not read as an alarm, and its
-  title count stays a count of workload conditions, so `ALARMS none` beside a dead proxy means what
-  it says;
+  title count stays a count of workload conditions: a dead proxy leaves that title with no numeral
+  in it, which is exactly what makes a numeral there worth believing;
 * **the alarms modal** lists every degraded input with its sentence and its internal reason, for the
   one person who has to debug the launch rather than act on the workload.
 
@@ -91,6 +91,49 @@ def degraded_of(p: Any, sources: tuple[str, ...]) -> tuple:
 def worst(p: Any):
     """The degraded record worth naming on its own, or None when the board sees everything."""
     return pick(degraded(p))
+
+
+#: The inputs an empty alarm list actually depends on, which is a different question from the ones
+#: `CARD_SOURCES` answers and so needs its own line. The ALARMS card carries no title mark -- its
+#: count is the operator's workload and nothing else -- so the table that decides marks cannot say
+#: what *this* card's claim rests on. What the rules read is the pool and the policy (proxy), the
+#: containers (compose), the host's snapshot and its answers (host); `session` is absent because no
+#: rule reads a URL or an uptime.
+ALARM_SOURCES: tuple[str, ...] = ("proxy", "host", "compose")
+
+
+def _silent(p: Any, sources: tuple[str, ...]) -> bool:
+    """Whether any of the named sources is not replying at all, as opposed to answering late.
+
+    Three states reach a card and only one of them voids its evidence. `silent` is nobody's answer;
+    `stale` is an answer with an age on it, and `partial` is an answer that left a field out -- both
+    still say what they saw, and both are already caveated wherever they are shown. Conflating the
+    three is what makes a card go quiet through a slow poll it survived, which is how an interface
+    teaches its operator that an empty widget means nothing.
+    """
+    return any(r.state == "silent" for r in records(p) if r.source in sources)
+
+
+def unseen(p: Any, card_id: str) -> bool:
+    """Whether a card has lost an input outright -- the only gap that voids its empty list.
+
+    `card_marker` is the right question for a title strip, where a caveat is always owed,
+    and the wrong one for deciding whether emptiness may be *presented* as emptiness. A proxy that
+    answered forty seconds ago, or answered with one figure left out, still reported its request
+    table, and the mark belongs on the card that read it.
+    """
+    return _silent(p, CARD_SOURCES.get(card_id, ()))
+
+
+def quiet_is_evidence(p: Any) -> bool:
+    """Whether "nothing is wrong" is a finding on this board or an absence of facts.
+
+    True while no input the rules read has gone silent. A board blind to the proxy has an empty
+    alarm list for the same reason a board with a healthy stack does, and aging that emptiness --
+    "quiet for 12m" -- is the one place where the two would look identical on screen. The gap is
+    still stated, in this card's `data sources` row and in its modal; only not as a duration.
+    """
+    return not _silent(p, ALARM_SOURCES)
 
 
 def card_line(p: Any, width: int) -> str:

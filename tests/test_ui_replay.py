@@ -129,6 +129,37 @@ class TheModelBridgeIsHonest(unittest.TestCase):
         self.assertEqual(props.requests, (),
                          "a placeholder stood in for a fact the report did not carry")
 
+    def test_the_bridge_invents_no_calm_age_the_fold_never_observed(self):
+        """The mock props carry a 41-minute quiet spell, and the live path used to print it.
+
+        That was the whole defect: `calm_quiet` arrived as a finished string from the fixtures on
+        every path, so a board that had been open twenty seconds claimed a calm it had not watched,
+        next to requests it had counted idle itself. A replay is one answer rather than a watch, so
+        the honest bridge reports no age and the cards drop the row.
+        """
+        sys.path.insert(0, str(ROOT / "tools"))
+        from board import cards as board
+        from ui.replay import model_from_report
+
+        props = board.props_from_model(model_from_report(_payload())[0])
+        self.assertIsNone(props.alarms_quiet_seconds,
+                          "the mockup's quiet spell reached a live frame")
+        self.assertIsNone(props.requests_idle_seconds,
+                          "the mockup's idle spell reached a live frame")
+
+    def test_an_instant_the_fold_recorded_arrives_as_an_age(self):
+        """The other half: the figure is a subtraction the bridge makes, not a string it copies."""
+        import dataclasses
+
+        sys.path.insert(0, str(ROOT / "tools"))
+        from board import cards as board
+        from ui.replay import model_from_report
+
+        model = dataclasses.replace(model_from_report(_payload())[0],
+                                    alarms_quiet_at=10.0, requests_idle_at=20.0)
+        props = board.props_from_model(model, at=70.0)
+        self.assertEqual((props.alarms_quiet_seconds, props.requests_idle_seconds), (60.0, 50.0))
+
     def test_a_report_with_no_session_invents_no_uptime_platform_or_awake_state(self):
         """`props_from_model` used to leave the fixtures' `SessionFacts` on the live props.
 

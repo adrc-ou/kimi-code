@@ -361,6 +361,20 @@ def merge_alarms(previous: Sequence[Alarm], current: Sequence[Alarm], *,
     return tuple(merged)
 
 
+def _quiet_since(empty_now: bool, held: float | None, at: float) -> float | None:
+    """When the current empty stretch began, or None while the list has anything in it.
+
+    A list with items stops the clock, so no card ages a calm its own rows contradict; a list that
+    just emptied starts it; a list that was already empty keeps the instant it started at. So a
+    missing figure on an empty list -- `held is None` -- can only mean this is the first fold that
+    could say the list was empty, which is where this board's knowledge of the quiet begins. That is
+    the whole of its honesty: the age measures the watch, not the stack's history.
+    """
+    if not empty_now:
+        return None
+    return held if held is not None else at
+
+
 def events_from(before: DashboardModel, after: DashboardModel, *, at: float) -> tuple:
     """What changed between two models, as ticker lines.
 
@@ -623,6 +637,14 @@ class LiveBoard:
             # the widget it belongs to instead of as a condition competing for the red tier.
             alarms=merge_alarms(before.alarms, alarms_for(self.model), at=at),
             sight=self.sight(at))
+        # The two ages follow the lists they measure, and this is the only place that holds both
+        # sides of the transition. They fold *after* the alarms on purpose: it is the list this poll
+        # leaves on the model, not the list it arrived with, that starts or stops each clock. A
+        # failed poll reaches neither of them -- an unanswered source changed no fact, so the
+        # quiet neither began nor ended, and the card that prints the age gates on sight itself.
+        self.model = self.model.merged(
+            alarms_quiet_at=_quiet_since(not self.model.alarms, self.model.alarms_quiet_at, at),
+            requests_idle_at=_quiet_since(self.model.idle, self.model.requests_idle_at, at))
         # Only the poll that carries pool figures advances the plot. A session or Compose reading
         # answers a different question, and letting it append a sample would claim a fresh
         # reading of an allowance nobody was just asked about -- and repaint the frame to show it.

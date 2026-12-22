@@ -1165,6 +1165,21 @@ mocks; and the throughput card's tallies were written out. All of them now read 
 literal and multiplied the fraction back out for the reserved half, so the mock frame and the
 replayed frame displayed different numbers for one allowance and both passed.
 
+Two more came out with the idle marks, and they are the two shapes a figure can be wrong in. The
+ALARMS card's `quiet for 41m` was a *finished string* on props, copied from the fixtures onto every
+live frame, so a board twenty seconds old claimed a calm it had not watched beside requests it had
+counted idle itself; both ages are now instants the fold observes
+(`DashboardModel.alarms_quiet_at`, `.requests_idle_at`), subtracted at paint time and formatted by
+`units.duration` like every other elapsed figure on the board -- which is why the approved frame now
+reads `41m0s` rather than the hand-written `41m`, the old mock having demonstrated a resolution no
+live board ever produced. Neither age prints at all until a fold has earned it, and the alarms one
+additionally not while an input the rules read has gone silent: `quiet for 12m` above the card's own
+`data sources: no live figures` is one border arguing with itself. The IN FLIGHT card's
+`admission p99 12.2s` was the other shape -- a figure no endpoint reports at all, on a board whose
+proxy keeps counters and per-request waits but no history to take a percentile of. It is gone rather
+than sourced, and the width it occupied went to the two facts beside it that are read from real rows,
+which the ladder had been shortening to `2 wait` and `41s` to make room for it.
+
 Two structural notes from that sweep, both of which outlive the list:
 
 - **The budget had three homes** (the `(reserved, budget)` pair on props, the LANES footer's own
@@ -1570,7 +1585,9 @@ say what is pending.
   and a card not listed stays silent rather than accusing the wrong input.
 * **the ALARMS card states the worst loss** on one row under a `data sources` heading, with the count
   of degraded inputs on the heading -- so two lost inputs read `data sources (2): no live figures`.
-  Its title count stays a count of workload conditions.
+  Its title count stays a count of workload conditions, and a workload with none leaves that title
+  with no numeral in it: the card words its zero with the calm mark inside the border, never with
+  `none` in the strip, which is what makes a digit there something the operator can believe.
 * **the modal lists every one**, each with its full sentence, its age where it has one, its internal
   reason, and the fields a source failed to report. The age appears only here in figures: the card's
   two-word mark has room for `45s old` but not for the sentence it qualifies, and "has gone quiet"

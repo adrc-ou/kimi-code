@@ -6,6 +6,9 @@ agreed not to
 do (M8, M16). The art is small, quiet, and reads as relief rather than as an empty table -- the
 operator's word for it was *whimsy*, and it is the only decoration on the board that carries
 that meaning.
+
+ALARMS and IN FLIGHT both use it, on different pictures, because one is saying nothing is wrong and
+the other that nothing is happening.
 """
 
 from __future__ import annotations
@@ -16,9 +19,9 @@ from ui.glyph.tier import NF_G, PLAIN_G
 from ui.glyph.width import cell_width, is_wide, run_width
 
 # ------------------------------------------------------------------- calm art --
-#: What the alarms card shows when there is nothing to report. It keeps its space --
-#: a widget that appears and disappears moves the whole board -- and the space is
-#: worth more as one quiet mark than as an empty box.
+#: What a card shows when it has nothing to report. It keeps its space -- a widget that appears and
+#: disappears moves the whole board -- and the space is worth more as one quiet mark than as an
+#: empty box. Each card picks from this gallery with its own fixture constant.
 #:
 #: Every frame is (nerd glyph, plain glyph) per cell, so both tiers fill the *same*
 #: cells and only the pictures differ. Nothing here may use a codepoint the fallback
@@ -74,6 +77,16 @@ CALM = {
                   (" \u256d\u2500\u2500\u2500\u2500\u2500\u2500\u256e ",
                    " \u256d\u2500\u2500\u2500\u2500\u2500\u2500\u256e ")],
         "caption": "a fine day for no incidents",
+    },
+    # IN FLIGHT's own mark, and the reason it is not one of the others above: an empty card here
+    # means nothing is *happening*, not that nothing is wrong, and the picture the widget's name
+    # offers is a rocket standing on its pad -- ready, waiting, and unmistakably not flying.
+    "pad": {
+        "frame": (("     _/\\_     ", "     _/\\_     "),
+                  ("    |####|    ", "    |####|    "),
+                  ("   /|####|\\   ", "   /|####|\\   "),
+                  ("  __________  ", "  __________  ")),
+        "caption": "nothing on the pad",
     },
 }
 
