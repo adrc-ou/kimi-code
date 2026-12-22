@@ -47,6 +47,12 @@ from typing import Any, Callable, Sequence
 SNAPSHOT_PATH = "/tmp/agent-state/harness-snapshot.json"
 REQUESTS_PATH = "/tmp/agent-state/board-requests.jsonl"
 
+#: The options this program owns. Named here rather than spelled twice -- once in the parser, once
+#: in the separator check below -- because a flag added to the parser and not to this tuple would
+#: be a flag the launcher could again append to the wrong side of `--` unnoticed.
+#: `tests.test_harness_snapshot` asserts this set equals the parser's own long options.
+OWNED_FLAGS = ("--runtime-dir", "--interval", "--once")
+
 #: Why ten seconds. Container state changes when a service starts, dies, or is restarted -- minutes
 #: apart -- and the STACK card is a glance, not a trace. One second would buy nothing visible and
 #: would cost a daemon round trip and a `compose logs` read every tick, next to a board that already
@@ -433,19 +439,38 @@ def cycle(argv_prefix: Sequence[str], runtime_dir: Path,
         return {}
 
 
-def main(argv: list[str] | None = None, *, runner: Runner = run) -> int:
+def build_parser() -> argparse.ArgumentParser:
+    """This program's command line, with the launcher's compose argv on the far side of `--`.
+
+    The compose prefix is taken as words rather than as a string to re-split. A quoted prefix would
+    have to survive `printf %q` in and `shlex.split` out, and the harness root is allowed to contain
+    spaces -- the launcher's own test fixture is named "harness with spaces" -- so the round trip is
+    exactly where that breaks.
+    """
     parser = argparse.ArgumentParser(prog="harness_snapshot.py")
     parser.add_argument("--runtime-dir", required=True)
     parser.add_argument("--interval", type=float, default=INTERVAL_SECONDS)
-    parser.add_argument("--once", action="store_true", help="run one cycle and exit (for tests)")
-    # Everything after `--` is the launcher's own compose argv, taken as words rather than as a
-    # string to re-split. A quoted prefix would have to survive `printf %q` on the way in and
-    # `shlex.split` on the way out, and the harness root is allowed to contain spaces -- the
-    # launcher's own test fixture is named "harness with spaces" -- so the round trip is exactly
-    # where that breaks.
+    parser.add_argument("--once", action="store_true",
+                        help="run one cycle and exit; the launcher warms the snapshot up with this "
+                             "before it hands the terminal to the board, and reads the exit status "
+                             "to learn whether the container actually received it")
     parser.add_argument("compose_argv", nargs=argparse.REMAINDER, metavar="-- COMPOSE ...",
                         help="the launcher's compose invocation, after `--`")
+    return parser
+
+
+def main(argv: list[str] | None = None, *, runner: Runner = run) -> int:
+    parser = build_parser()
     args = parser.parse_args(argv)
+    # Everything after `--` is a word for docker, so a launcher that appends one of THIS program's
+    # flags there gets its error from a completely different program -- `unknown flag: --once`, exit
+    # 1, and on the repeating process once per cycle forever. Checked here because the alternative
+    # is reading a docker complaint about a flag docker has never heard of and working backwards.
+    stray = sorted({a for a in args.compose_argv if a in OWNED_FLAGS})
+    if stray:
+        joined = " and ".join(stray)
+        parser.error(f"{joined} arrived after `--`, which addresses it to docker compose; "
+                     "put this program's options before the separator")
     prefix = [a for a in args.compose_argv if a != "--"] or ["docker", "compose"]
     runtime_dir = Path(args.runtime_dir)
 

@@ -1640,10 +1640,11 @@ machine that runs the stack:
 - whether the 80-line window the collector reads from `compose logs` is enough to catch Kimi's banner
   after a busy startup;
 - and, still open as of this writing, whether `compose exec -i -T` lands the snapshot on the
-  operator's daemon. The first real launch reached this call and failed it, and the reason is only now
-  reportable: the fix that names the exit status and the command's own last line has to be on the host
-  before the cause can be read off the screen rather than guessed at. Until a launch reports
-  `delivered`, treat every claim in this section about the *contents* of the first frame as unproven.
+  operator's daemon. The launches so far reached that call and failed it for reasons the collector
+  could not previously name; the first such reason has been found and fixed (see below), and the next
+  one -- if there is one -- will now be printed with its exit status and the command's own words.
+  Until a launch reports `delivered`, treat every claim in this section about the *contents* of the
+  first frame as unproven.
 
 ### The bug that reached an operator, and why no test saw it
 
@@ -1659,8 +1660,8 @@ single cached load stayed and gained its initialisation), and that the source's 
 
 `DEFAULT_URL`.
 
-The same blind spot then caught the collector twice in a row, and the second time it was the
-*reporting* that hid the cause.
+The same blind spot then caught the collector three times in a row. The second time it was the
+*reporting* that hid the cause; the third time, the reporting is what found it.
 
 **`run()` rejected the one keyword that mattered.** `deliver()` called `runner(..., input=body)` while
 the module's real `run(argv, timeout=5.0)` had no `input` parameter, so every delivery raised
@@ -1683,8 +1684,22 @@ command's own last line, and the failure that prompted it is why the flag pair i
 transport needs `-i` to attach the container's stdin, and `-T` alone -- correct for every *reading*
 exec in the launcher, none of which sends a body -- leaves `cat` reading a stdin nobody connected,
 which at best writes an empty file and exits zero, reporting a success that delivered nothing.
-sends a body -- leaves `cat` reading a stdin nobody connected, which at best writes an empty file and
-exits zero, reporting a success that delivered nothing.
+
+**The launcher then addressed its own flag to docker.** With the reason finally printed, the next
+launch said `unknown flag: --once`, exit 1 -- and `--once` is not a docker option. start.sh had built
+one array ending in `-- docker compose …` and invoked it as `"${collector[@]}" --once`, so the flag
+landed on docker's side of the separator, inside the passthrough argv. The warm-up could therefore
+never succeed, on any host, and had never done so. Three things made that survivable: the module
+ignored a tail it was never meant to hold rather than objecting; every launcher test runs
+`--non-interactive`, which is exactly the branch that skips the collector; and the warm-up tests
+called `main(["--runtime-dir", …, "--once"])` with **no tail at all**, so the compose prefix fell back
+to its default and the separator was never in the picture. The arrays are now split at the separator,
+`main` refuses its own flags on docker's side of it (exit 2, once, naming the flag), and the property
+is pinned twice over: `tests/test_harness_snapshot.py::TheLauncherWarmUpAnswersOneQuestion` drives the
+launcher's real command line including a root with spaces, and
+`tests/test_launchers.py::DashboardHandoffTests::test_the_collector_owns_nothing_after_its_separator`
+reads start.sh itself, because that class's own docstring already recorded that nothing short of
+Docker executes those lines.
 
 ### Two more live-only lies, both from the props bridge
 

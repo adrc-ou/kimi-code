@@ -791,8 +791,12 @@ if [[ "${board_wanted}" == true ]]; then
   # the answer in through `compose exec`. It is a plain background process because everything it does
   # is additive -- a board with no collector still polls the proxy in-network and says the stack facts
   # are stale, which is the correct degraded state rather than a frozen one.
-  collector=(python3 tools/harness_snapshot.py --runtime-dir "${HARNESS_RUNTIME_DIR}" --
-    docker compose --env-file "${HARNESS_ROOT}/.env" "${HARNESS_COMPOSE_FILES[@]}")
+  # Two arrays, because the `--` separator has to stay last. This program's own options go before it
+  # and the compose argv goes after it verbatim; a flag appended to the *whole* command lands on the
+  # docker side of the line, and docker answered the warm-up with `unknown flag: --once` -- exit 1,
+  # once per launch for the warm-up and once per cycle for anything else that got appended there.
+  collector_opts=(python3 tools/harness_snapshot.py --runtime-dir "${HARNESS_RUNTIME_DIR}")
+  collector_compose=(docker compose --env-file "${HARNESS_ROOT}/.env" "${HARNESS_COMPOSE_FILES[@]}")
   # One cycle synchronously, before the board is given the terminal. The collector runs on a
   # ten-second cycle and the board polls its file at five, so launching it in the background alone
   # meant the first frame of every session went out with no container facts at all -- which the board
@@ -800,12 +804,13 @@ if [[ "${board_wanted}" == true ]]; then
   # wrong. Warm-up first and the first frame is already complete; if the warm-up fails, the reason is
   # printed here, where a person is reading, rather than only in a log file three directories deep.
   warmup_status=0
-  "${collector[@]}" --once || warmup_status=$?
+  "${collector_opts[@]}" --once -- "${collector_compose[@]}" || warmup_status=$?
   if [[ "${warmup_status}" != 0 ]]; then
     echo "No container status for the dashboard yet (collector exited ${warmup_status});" \
       "it will keep retrying. Reason: ${HARNESS_RUNTIME_DIR}/snapshot-collector.log" >&2
   fi
-  "${collector[@]}" >>"${HARNESS_RUNTIME_DIR}/snapshot-collector.log" 2>&1 &
+  "${collector_opts[@]}" -- "${collector_compose[@]}" \
+    >>"${HARNESS_RUNTIME_DIR}/snapshot-collector.log" 2>&1 &
   SNAPSHOT_PID=$!
   : >"${watchdog_log}" && chmod 600 "${watchdog_log}"
   module_watchdog >>"${watchdog_log}" 2>&1 &

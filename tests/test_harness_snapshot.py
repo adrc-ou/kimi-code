@@ -447,6 +447,15 @@ class TheLauncherWarmUpAnswersOneQuestion(unittest.TestCase):
     carries the one thing the launcher needs and nothing else.
     """
 
+    #: The launcher's real shape: this program's options, then `--`, then the compose argv verbatim.
+    #: The tail is not decoration. An earlier version of these tests passed `--once` with no tail at
+    #: all, so the compose prefix fell back to its default and the whole separator question went
+    #: untested -- which is precisely how start.sh came to append `--once` on docker's side of the
+    #: line and ship a warm-up that could only ever fail. A root with spaces is in here for the same
+    #: reason it is in the launcher's own fixture: nothing may re-split these words.
+    COMPOSE_TAIL = ["--", "docker", "compose", "--env-file", "/harness with spaces/.env",
+                    "-f", "/harness with spaces/compose.yaml"]
+
     def working(self, argv, **kwargs):
         joined = " ".join(argv)
         if "ps --format json" in joined:
@@ -456,14 +465,61 @@ class TheLauncherWarmUpAnswersOneQuestion(unittest.TestCase):
     def refusing(self, argv, **kwargs):
         return completed("no such service", returncode=17)
 
-    def exit_status(self, runner, where):
+    def exit_status(self, runner, where, tail=None):
         import io
+        argv = ["--runtime-dir", str(where), "--once", *(tail if tail is not None
+                                                       else self.COMPOSE_TAIL)]
         with contextlib.redirect_stderr(io.StringIO()):
-            return snap.main(["--runtime-dir", str(where), "--once"], runner=runner)
+            return snap.main(argv, runner=runner)
 
     def test_a_delivered_warm_up_exits_zero(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(self.exit_status(self.working, tmp), 0)
+
+    def test_the_compose_argv_crosses_the_separator_intact(self):
+        """The prefix docker is called with is the launcher's words, in order, minus the `--`.
+
+        `--once` sitting on the wrong side of the separator produced `unknown flag: --once` from
+        docker, exit 1, every launch -- and this assertion is what makes that ordering a tested
+        property instead of something only a real host discovers.
+        """
+        seen = []
+
+        def spy(argv, **kwargs):
+            seen.append(list(argv))
+            return self.working(argv, **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.exit_status(spy, tmp), 0, "the warm-up did not report success")
+        write = [c for c in seen if any("mv -f" in word for word in c)]
+        self.assertTrue(write, "no delivery call was made at all")
+        prefix = write[0][:write[0].index("exec")]
+        self.assertEqual(prefix, ["docker", "compose", "--env-file", "/harness with spaces/.env",
+                                 "-f", "/harness with spaces/compose.yaml"])
+        self.assertNotIn("--once", prefix, "this program's flag was handed to docker")
+        self.assertNotIn("--", prefix, "the separator leaked into the compose argv")
+
+    def test_a_flag_on_dockers_side_of_the_separator_is_refused_by_name(self):
+        """Better to stop at startup than to let docker answer once per cycle forever.
+
+        Asserted as a `SystemExit` of 2 because that is what argparse does and what the launcher
+        sees: start.sh only ever runs this as a process, and its message -- naming the flag and the
+        separator -- is the whole value of the check.
+        """
+        import io
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as caught:
+            snap.main(["--runtime-dir", "/run/x", "--", "docker", "compose", "--once"])
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn("--once", err.getvalue())
+        self.assertIn("separator", err.getvalue())
+
+    def test_the_guard_covers_every_option_the_parser_declares(self):
+        """A new option must join `OWNED_FLAGS`, or this check silently guards a subset."""
+        declared = {opt for action in snap.build_parser()._actions  # noqa: SLF001
+                    for opt in action.option_strings if opt.startswith("--")}
+        declared.discard("--help")
+        self.assertEqual(declared, set(snap.OWNED_FLAGS))
 
     def test_a_warm_up_the_container_never_received_exits_nonzero(self):
         with tempfile.TemporaryDirectory() as tmp:

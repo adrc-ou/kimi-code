@@ -1202,9 +1202,37 @@ class DashboardHandoffTests(unittest.TestCase):
     **A background process that is not in `cleanup`'s list outlives the launch.** Two new pids join
     the wait, and a loop that names one but not the other is invisible until someone's collector is
     still running an hour after their stack is not.
+
+    **A flag appended to a whole command array lands on the far side of its `--` separator.** The
+    warm-up was `"${collector[@]}" --once` where the array already ended with `-- docker compose
+    ...`, so docker received `--once` as one of its own options and answered `unknown flag` with
+    exit 1 -- a
+    warm-up that could never succeed, on the only lines this file cannot execute. The arrays are now
+    split at the separator, and the assertion below is what keeps them that way.
     """
 
     START = (ROOT / "start.sh").read_text()
+
+    def test_the_collector_owns_nothing_after_its_separator(self):
+        """Every collector invocation must put `--` last, with only compose words after it.
+
+        The warm-up is the one that carries `--once`; the repeating process carries none, so what
+        both must satisfy is the order -- this program's flags left of the separator, the compose
+        array right of it.
+        """
+        invocations = [line.strip() for line in self.START.split("\n")
+                       if 'collector_opts[@]}"' in line]
+        self.assertEqual(len(invocations), 2,
+                         f"expected the warm-up and the repeating process, saw {invocations}")
+        for line in invocations:
+            before, separator, after = line.partition(" -- ")
+            self.assertTrue(separator, f"no `--` separator in {line}")
+            self.assertIn('"${collector_compose[@]}"', after,
+                          f"the compose argv is not on the far side of the separator: {line}")
+            for flag in ("--once", "--interval", "--runtime-dir"):
+                self.assertNotIn(flag, after, f"{flag} was addressed to docker in {line}")
+        self.assertIn('"${collector_opts[@]}" --once -- ', self.START,
+                      "the warm-up has to pass --once to the collector, before the separator")
 
     def test_the_board_status_is_captured_without_tripping_errexit(self):
         line = self.START.index("python3 -m board --live")
