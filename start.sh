@@ -142,9 +142,10 @@ cleanup() {
   for file in ${MODULE_SESSION_FILES[@]+"${MODULE_SESSION_FILES[@]}"}; do
     [[ -f "${HARNESS_RUNTIME_DIR}/${file}" ]] && find "${HARNESS_RUNTIME_DIR}/${file}" -delete
   done
-  # The measurement job copies the agent's home out of the container to read it. Being killed
-  # between the copy and its own cleanup must not leave conversation text on the host, and a job
-  # that exits early takes its pid down with it, so this directory is cleared unconditionally.
+  # The measurement job streams the session wire logs out of the container to read them. Being
+  # killed between that stream and its own cleanup must not leave conversation text on the host,
+  # and a job that exits early takes its pid down with it, so this directory is cleared
+  # unconditionally.
   [[ -d "${HARNESS_RUNTIME_DIR}/prompt-sessions" ]] && rm -rf -- "${HARNESS_RUNTIME_DIR}/prompt-sessions"
   # Provider keys are session material too, and this is the second of the two calls: the same
   # function runs before anything is rendered, so a launch that never reached here still gets its
@@ -562,11 +563,28 @@ cache_kimi_literals() {
 #
 # Best-effort by construction. Every failure is written to the log and dropped, because a number
 # that never landed must never cost a working stack; a launch with no history simply shows ~.
+#
+# The Kimi home is a named volume that nothing prunes, so every session this machine has ever run
+# is still inside it, and exporting that directory whole costs more at each launch rather than a
+# fixed amount. The wire logs are all that is ever read from it, so the job streams just the ones
+# this launch wrote, through one exec, rather than the home they live in. The transport is the
+# archive stream `extension-state-init` uses in the other direction: a `-T` exec carries no tty,
+# so tar's bytes arrive unaltered.
+KIMI_AGENT_HOME=/home/agent/.kimi-code
+# The boundary between this launch and everything before it, stated as a file rather than a time.
+# The marker and the logs it dates are both inside the container, so host and VM clock skew cannot
+# move it, and the container's tmpfs is empty at the start of every launch, so no session inherits
+# a stale one. Comparing on it is what makes the wait honest: every older session on the volume
+# already holds a profile.bind record, so a poll over all of them answers before anyone has typed
+# anything, and the number it brings back describes a previous launch.
+MEASURE_BASELINE=/tmp/kimi-prompt-measure-baseline
+
 measure_prompts_after_first_request() {
   local log="${HARNESS_RUNTIME_DIR}/prompt-measure.log"
   local staging="${HARNESS_RUNTIME_DIR}/prompt-sessions"
   local prefs="${HARNESS_RUNTIME_DIR}/prompt-context.json"
-  local attempt options
+  local attempt line options written
+  local -a paths=()
   # The first prompt is the only moment a profile.bind record exists, and nobody knows when the
   # operator will send it, so this waits on a deadline rather than assuming. Three seconds times
   # sixty attempts, and a number that never lands costs a log line and nothing else.
@@ -577,14 +595,33 @@ measure_prompts_after_first_request() {
   cache_kimi_literals &
   for ((attempt = 1; attempt <= poll_attempts; attempt++)); do
     sleep "${poll_seconds}"
-    # Poll with exec rather than by copying: the copy carries conversation content and is only
-    # worth making once a record actually exists.
-    harness_compose exec -T kimi-agent /bin/sh -c \
-      "grep -lq '\"profile.bind\"' /home/agent/.kimi-code/sessions/*/*/agents/*/wire.jsonl 2>/dev/null" \
-      >>"${log}" 2>&1 || continue
+    # Poll with exec rather than by copying: a copy carries conversation content and is only worth
+    # making once a record actually exists. The one exec both asks the question and names the
+    # answers, and it names them relative to the Kimi home - the shape the tar below lists and the
+    # shape prompt_measure's `sessions/*/*/agents/*/wire.jsonl` glob reads - by stripping that home
+    # off the front rather than by reconstructing it. `-r` matters: an empty result must not leave
+    # xargs running grep against the exec's own stdin. The marker is created here rather than before
+    # the loop because the container need not accept an exec the instant this job starts; whichever
+    # iteration first gets an answer sets the boundary, and no session of this launch can predate an
+    # exec that succeeded.
+    if ! written=$(harness_compose exec -T kimi-agent /bin/sh -c \
+      "[ -f ${MEASURE_BASELINE} ] || touch ${MEASURE_BASELINE}; \
+find ${KIMI_AGENT_HOME}/sessions -name wire.jsonl -newer ${MEASURE_BASELINE} -print0 \
+| xargs -0 -r grep -l '\"profile.bind\"' 2>/dev/null \
+| sed 's|^${KIMI_AGENT_HOME}/||'"); then
+      continue
+    fi
+    [[ -n "${written}" ]] || continue
+    while IFS= read -r line; do
+      [[ -n "${line}" ]] && paths+=("${line}")
+    done <<<"${written}"
     options=$(shasum -a 256 "${prefs}" 2>/dev/null | cut -c1-12)
     rm -rf -- "${staging}"
-    if harness_compose cp kimi-agent:/home/agent/.kimi-code "${staging}" >>"${log}" 2>&1; then
+    mkdir -p -- "${staging}" && chmod 700 "${staging}"
+    # One stream, listing only the logs that answered. pipefail is what makes a failed exec on the
+    # container side reach this test rather than leaving a truncated tree to be measured.
+    if harness_compose exec -T kimi-agent tar -cf - -C "${KIMI_AGENT_HOME}" -- "${paths[@]}" \
+        | tar -xf - -C "${staging}"; then
       python3 tools/prompt_measure.py \
         --sessions-dir "${staging}" \
         --plan "${HARNESS_RUNTIME_DIR}/model-policy.json" \

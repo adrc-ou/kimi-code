@@ -712,6 +712,13 @@ accumulates whether or not anyone asks. The copy holds conversation text, so it 
 before and after whatever else happens, and nothing under
 `.local/runtime/<instance>/prompt-sessions` is meant to survive the command.
 
+Only `--live` exports the home. The deferred job in `start.sh` streams the wire logs it
+actually parses, and only the ones written since a marker file it touches inside the
+container on its first successful exec: the home is a volume nothing prunes, so a
+whole-directory export carries every session the machine has ever run, and the date test is
+what keeps the job waiting for *this* launch rather than matching a record from the last one.
+Both sides of that comparison run in the container, so host and VM clock skew cannot move it.
+
 `--extract` writes `kimi-prompts/literals.json`, which is what makes `${kimi.*}` resolvable
 on the next launch. Until that file exists a `${kimi.*}` reference is reported rather than
 guessed at, and `start.sh` refreshes it unattended after every build.

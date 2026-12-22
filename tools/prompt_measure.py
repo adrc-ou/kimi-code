@@ -18,10 +18,12 @@ Neither is a cache: a rendered prompt embeds ``${cwd_listing}``, so the same pro
 differently inside one session as the workspace changes. Every launch re-measures and appends, and
 whatever the panel shows is the newest observation plus its age.
 
-Nothing here talks to Docker. The launcher copies the agent home out of the container and hands
-this module a plain directory tree, which is what keeps the whole module testable without a stack
-and why the compose invocation - and everything it knows about instances and overlays - stays in
-one place.
+Nothing here talks to Docker. The launcher streams this launch's session wire logs out of the
+container and hands this module a plain directory tree rooted where ``WIRE_GLOB`` expects, which is
+what keeps the whole module testable without a stack and why the compose invocation - and everything
+it knows about instances and overlays - stays in one place. The launcher deliberately names the logs
+rather than copying the agent home: that home is a volume nothing prunes, so a whole-directory copy
+would carry every session the machine has ever run.
 """
 
 from __future__ import annotations
@@ -62,7 +64,7 @@ PART_MARKER_END = " -->"
 AUDIENCE_MAIN = "main"
 AUDIENCE_SUBAGENT = "subagent"
 
-#: Where session logs live relative to the directory that was copied out of the container:
+#: Where session logs live relative to the directory the launcher streamed into:
 #: ``sessions/<workspace>/<session>/agents/<agentId>/wire.jsonl``. The recursive fallback exists
 #: because the depth is Kimi's own layout, not this harness's, and an upgrade that re-nests it must
 #: cost a measurement, never a launch.
@@ -466,7 +468,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     summary = (__doc__ or "").splitlines()[0]
     parser = argparse.ArgumentParser(prog="tools/prompt_measure.py", description=summary)
     parser.add_argument("--sessions-dir", type=Path, required=True,
-                        help="A directory containing the agent home copied out of the container.")
+                        help="A directory holding the session wire logs streamed out of the "
+                             "container, rooted so that WIRE_GLOB matches.")
     parser.add_argument("--plan", type=Path, required=True, help="The resolved policy plan JSON.")
     parser.add_argument("--out", type=Path,
                         help="JSONL history to append one row to; required unless --report.")

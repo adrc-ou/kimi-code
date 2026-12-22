@@ -249,16 +249,31 @@ class ConfigurationTests(unittest.TestCase):
         # A killed launch's notes are not this launch's news.
         self.assertIn(': >"${flow_notes}"', launcher)
 
-    def test_the_measurement_job_waits_for_a_real_prompt_then_leaves_nothing_behind(self):
+    def test_the_measurement_job_waits_for_this_launch_and_leaves_nothing_behind(self):
         # A profile.bind record only exists after the operator's first request, so the job is
-        # deferred; and the tree it copies holds conversation text, so the order of its two
-        # operations is a security property rather than a style one.
+        # deferred; and the tree it streams holds conversation text, so the order of its operations
+        # is a security property rather than a style one.
+        #
+        # What it must never do again is export the agent's whole Kimi home. That directory is a
+        # named volume nothing prunes, so every session the machine has ever run rides along: the
+        # copy was measured at 2.56 GB over 53,044 files on a volume a few weeks old, and it fired
+        # three seconds into the launch because every one of those old sessions already carries a
+        # profile.bind record for the poll to find. The properties below are the fix stated as a
+        # test - the wait is bounded by a marker this launch creates, and the only bytes that
+        # cross the boundary are the wire logs that answered it.
         launcher = (ROOT / "start.sh").read_text()
         job = launcher[launcher.index("measure_prompts_after_first_request()"):]
         job = job[: job.index("\n}\n") + 3]
-        self.assertLess(job.index("grep -lq"), job.index("compose cp"), "poll before copying")
-        self.assertLess(job.index("compose cp"), job.index("prompt_measure.py"))
+        self.assertLess(job.index("profile.bind"), job.index("tar -cf -"), "poll before copying")
+        self.assertLess(job.index("tar -cf -"), job.index("prompt_measure.py"))
         self.assertLess(job.index("prompt_measure.py"), job.rindex("rm -rf"), "copy is deleted")
+        for absent in ("compose cp", "cp kimi-agent:"):
+            with self.subTest(export=absent):
+                self.assertNotIn(absent, job, "the home directory must stay in the container")
+        self.assertIn("-newer ${MEASURE_BASELINE}", job, "the wait is this launch's, not any's")
+        self.assertIn("[ -f ${MEASURE_BASELINE} ] || touch ${MEASURE_BASELINE}", job)
+        self.assertIn('find ${KIMI_AGENT_HOME}/sessions -name wire.jsonl', job)
+        self.assertIn('-C "${KIMI_AGENT_HOME}" -- "${paths[@]}"', job, "only the logs that answered")
         self.assertIn("--plan \"${HARNESS_RUNTIME_DIR}/model-policy.json\"", job)
         self.assertIn("prompt-measurements.jsonl", job)
         # A finished measurement job is not a crashed module: the watchdog at the end of start.sh
