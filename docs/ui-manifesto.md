@@ -433,6 +433,15 @@ follows: stop drawing → release → run the child on the real tty → reclaim 
 repaint, never a diff. The seam must be invisible, which is only guaranteed by a test
 that performs the round trip and compares the grid before with the grid after.
 
+Release is only half the handoff, because the buffer and the line discipline are
+separate things. The board reads with `ECHO` off, and the shell on the other side of the
+seam does not put it back — measured against a pty, neither `sh` nor an interactive
+`bash` does — so an operator handed the screen without the discipline types a command and
+sees nothing.
+`ui/shell/screen.py` therefore lends the discipline as its own pair,
+*suspend*/*resume*, which `run_handoff` takes around the child, and `HandoffResult` says
+whether the loan was both given and taken back.
+
 ## 6. Trust
 
 ### M23 — The picture is the test surface

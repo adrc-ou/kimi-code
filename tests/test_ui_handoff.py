@@ -5,7 +5,8 @@ testable, and neither is testable by checking that the escape sequences were emi
 screen that is never reclaimed still emits the right bytes. So the assertions are about observable
 state: was the alternate screen given back and retaken exactly once, did a full repaint happen after
 the reclaim rather than a diff, and does a child that fails or throws still leave the terminal
-usable.
+usable. Usable includes the line discipline: the board reads with `ECHO` off, and a handoff that
+gives back the screen alone hands the operator a shell they cannot see themselves type in.
 
 The pty test at the bottom is the one that earns the name. It runs the real `Screen` against a real
 pseudo-terminal, hands it a child that writes to the terminal and exits, and then checks that the
@@ -42,8 +43,9 @@ ALT_OFF = "\x1b[?1049l"
 class FakeScreen:
     """Records the sequence of states rather than emitting escapes."""
 
-    def __init__(self, active: bool = True):
+    def __init__(self, active: bool = True, cbreak: bool = True):
         self.active = active
+        self.cbreak = cbreak
         self.log: list[str] = []
 
     def release(self) -> bool:
@@ -58,6 +60,20 @@ class FakeScreen:
             return False
         self.active = True
         self.log.append("reclaim")
+        return True
+
+    def suspend(self) -> bool:
+        if not self.cbreak:
+            return False
+        self.cbreak = False
+        self.log.append("suspend")
+        return True
+
+    def resume(self) -> bool:
+        if self.cbreak:
+            return False
+        self.cbreak = True
+        self.log.append("resume")
         return True
 
 
@@ -76,9 +92,28 @@ class Ordering(unittest.TestCase):
         run_handoff(screen, command=["true"], on_reclaim=lambda: order.append("repaint"),
                     runner=lambda argv, **k: (order.append("child"),
                                               type("C", (), {"returncode": 0})())[1])
-        self.assertEqual(screen.log, ["release", "reclaim"])
+        self.assertEqual(screen.log, ["release", "suspend", "resume", "reclaim"])
         self.assertEqual(order, ["child", "repaint"],
                          "the repaint ran before the child finished")
+
+    def test_the_child_runs_with_the_line_discipline_given_back(self):
+        """The board reads char-at-a-time with echo off, and a shell must not inherit that."""
+        screen = FakeScreen()
+        during = []
+        run_handoff(screen, command=["true"],
+                    runner=lambda argv, **k: (during.append(screen.cbreak),
+                                              type("C", (), {"returncode": 0})())[1])
+        self.assertEqual(during, [False], "the child ran while the board still held cbreak")
+        self.assertTrue(screen.cbreak, "the board came back with the terminal left cooked")
+
+    def test_a_screen_that_never_took_the_discipline_is_not_made_to_take_it(self):
+        """A short-lived CLI borrows the buffer only; the handoff must not hand it cbreak."""
+        screen = FakeScreen(cbreak=False)
+        result = run_handoff(screen, command=["true"], runner=_runner())
+        self.assertFalse(result.suspended)
+        self.assertFalse(result.resumed)
+        self.assertEqual(screen.log, ["release", "reclaim"])
+        self.assertFalse(screen.cbreak)
 
     def test_reclaim_happens_even_when_the_child_cannot_be_started(self):
         """The worst case for the seam: nothing ran, so the operator is in a bare buffer."""
@@ -88,6 +123,8 @@ class Ordering(unittest.TestCase):
                              runner=lambda argv, **k: (_ for _ in ()).throw(
                                  OSError("no such file")))
         self.assertTrue(result.reclaimed, "the terminal was never taken back")
+        self.assertTrue(result.resumed, "the line discipline was never taken back")
+        self.assertTrue(screen.cbreak)
         self.assertFalse(result.ok)
         self.assertIn("OSError", result.error)
 
@@ -257,6 +294,43 @@ class AgainstARealTerminal(unittest.TestCase):
                          "the board repainted while the terminal was still in its own buffer")
         self.assertIn("AFTER-BOARD", emitted[reclaim_at:],
                       "the repaint happened before the screen was taken back")
+
+    def _echo(self, screen) -> bool:
+        """Whether the terminal this screen holds is echoing typed characters.
+
+        Read through the screen's own descriptor: the line discipline belongs to the pty pair, so
+        the master sees exactly what a child on the slave would.
+        """
+        return bool(termios.tcgetattr(screen.fd)[3] & termios.ECHO)
+
+    def test_the_child_is_handed_a_terminal_that_shows_what_is_typed(self):
+        """The bug this whole test class exists for: a shell that came back with echo still off.
+
+        `Screen.enter` takes cbreak, which clears ECHO and ICANON, and only the alternate buffer
+        used to be released for the child. Neither `sh` nor an interactive `bash` puts those back,
+        so the operator typed a command and saw no character of it.
+        """
+        stream = RecordingStream(self.fd)
+        screen = self.app.Screen(stream)
+        screen.__enter__()
+        self.assertFalse(self._echo(screen),
+                         "the board did not take cbreak, so this test would prove nothing")
+
+        seen = []
+
+        def child(argv, **kwargs):
+            seen.append(self._echo(screen))
+            return type("Completed", (), {"returncode": 0})()
+
+        result = run_handoff(screen, command=["sh"], runner=child)
+        self.assertEqual(seen, [True], "the child was given a terminal with echo off")
+        self.assertTrue(result.suspended, "the line discipline was never handed back")
+        self.assertTrue(result.resumed, "the line discipline was never taken back")
+        self.assertTrue(result.clean)
+        self.assertFalse(self._echo(screen), "the board came back with the terminal left cooked")
+        screen.__exit__()
+        self.assertTrue(self._echo(screen), "quitting the board did not restore the terminal")
+
     def test_a_failing_child_still_leaves_a_usable_screen(self):
         """A shell that exits nonzero is the operator's business, not a broken handoff."""
         stream = RecordingStream(self.fd)

@@ -28,7 +28,10 @@ A program that reads keystrokes uses :meth:`Screen.enter`, which composes the bo
 deliberately not raw, because cbreak leaves ``ISIG`` set so Ctrl-C still arrives as ``SIGINT``,
 unwinds normally, and restores the terminal on the way out. Once the board is the harness's
 foreground process, that key is also how an operator stops a wedged interface, so the mode is chosen
-by the cleanup contract rather than by convenience.
+by the cleanup contract rather than by convenience. Cbreak silences the kernel's echoing as well, so
+a program that lends the terminal to a child has to give the discipline back with the buffer:
+:meth:`Screen.suspend`/:meth:`Screen.resume` are that loan, and :func:`ui.shell.handoff.run_handoff`
+is the only thing that takes it.
 
 The claim and notes files are written with ``O_NOFOLLOW`` and mode ``0600`` directly rather than
 through the launcher's private-file helper, because this module belongs to the drawing engine and
@@ -145,9 +148,10 @@ class Screen:
 
     ``serialize`` is an optional hook a launcher injects to keep its own spinner from drawing during
     a screen change; the engine has no spinner, so it passes none. Everything that touches the line
-    discipline lives in :meth:`enter`/:meth:`leave`, and everything that touches only the buffer
-    lives in :meth:`borrow`/:meth:`release`, so a short-lived CLI can do the second without ever
-    risking the first.
+    discipline permanently lives in :meth:`enter`/:meth:`leave`, everything that touches only the
+    buffer lives in :meth:`borrow`/:meth:`release`, and the discipline on loan to one child lives in
+    :meth:`suspend`/:meth:`resume`, so a short-lived CLI can do the second without ever risking
+    the first.
     """
 
     def __init__(self, stream=None, *, is_held: bool | None = None, directory: str | None = None,
@@ -286,6 +290,43 @@ class Screen:
         finally:
             self._restore_modes()
 
+    def suspend(self) -> bool:
+        """Give the line discipline back for the length of one child.
+
+        The terminal a child inherits is the one this screen changed, and cbreak means ``ECHO`` and
+        ``ICANON`` are off. Nothing downstream repairs that: measured against a pty, both ``sh`` and
+        an interactive ``bash`` started into a terminal already in cbreak leave it there, so the
+        operator types a command into the shell and sees no character of it. A handoff therefore
+        gives back the discipline along with the buffer, and :meth:`resume` takes it again when the
+        child is done.
+
+        :attr:`saved` survives this call, unlike in :meth:`leave`: the snapshot ``enter`` took is
+        what the board owes the operator at exit, whatever the child leaves behind.
+        """
+        if not self._cbreak or self.saved is None:
+            return False
+        if not self._apply_modes(self.saved):
+            return False
+        self._cbreak = False
+        return True
+
+    def resume(self) -> bool:
+        """Take cbreak back once the child is done with the terminal.
+
+        Re-applied over whatever the child left, rather than restored from the snapshot: the board
+        needs char-at-a-time echo-off input, not a particular set of the other flags. The snapshot
+        is what :meth:`leave` hands back at exit, so a child that mangled the terminal is repaired
+        there rather than preserved by it.
+        """
+        if self._cbreak or not self.interactive:
+            return False
+        try:
+            tty.setcbreak(self.fd)
+        except (OSError, termios.error):
+            return False
+        self._cbreak = True
+        return True
+
     def _restore_modes(self) -> None:
         if not self._cbreak:
             return
@@ -293,17 +334,22 @@ class Screen:
         saved, self.saved = self.saved, None
         if saved is None:
             return
+        self._apply_modes(saved)
+
+    def _apply_modes(self, modes) -> bool:
+        """Set the line discipline, forgiving a terminal that went away."""
         try:
-            termios.tcsetattr(self.fd, termios.TCSADRAIN, saved)
+            termios.tcsetattr(self.fd, termios.TCSADRAIN, modes)
         except OSError:
             # A terminal destroyed underneath this process cannot be handed back, and a traceback
             # here would bury the reason the run actually ended. The attributes died with the
             # device, so skipping the restore leaves nothing stuck in cbreak.
-            pass
+            return False
         except termios.error:
             # ``termios.error`` descends from Exception rather than OSError and carries no errno, so
             # the spelling of a failed call is not something to depend on.
-            pass
+            return False
+        return True
 
     # -- output ------------------------------------------------------------------------------------
 

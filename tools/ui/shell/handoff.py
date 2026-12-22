@@ -12,7 +12,10 @@ here rather than hoped away:
 
 **The seam.** The alternate screen is released before the child starts and reclaimed after it exits,
 so the shell gets the operator's real scrollback and their own prompt colours -- it is not a
-subprocess inside a painted region. Nothing is drawn between the two escapes.
+subprocess inside a painted region. Nothing is drawn between the two escapes. The line discipline
+travels with the terminal rather than with the buffer, and the board holds it in cbreak, which means
+`ECHO` is off, so it is handed back for the length of the child -- the shell the operator lands in
+does not put it back, and they would otherwise type blind.
 
 **The repaint.** After reclaiming, the board is rebuilt from scratch, unconditionally. The screen
 has
@@ -55,11 +58,14 @@ class HandoffResult:
     released: bool
     reclaimed: bool
     error: str = ""
+    #: Whether the board's cbreak was given back for the child, and taken again after it.
+    suspended: bool = False
+    resumed: bool = False
 
     @property
     def clean(self) -> bool:
-        """Every escape we wrote was answered by the matching one."""
-        return self.released == self.reclaimed
+        """Every escape we wrote was answered by the matching one, and every mode we took too."""
+        return self.released == self.reclaimed and self.suspended == self.resumed
 
 
 def shell_command(override: Sequence[str] | None = None) -> list[str]:
@@ -86,23 +92,29 @@ def run_handoff(screen, *, command: Sequence[str] | None = None,
                 stdin_fd: int | None = None,
                 on_reclaim: Callable[[], None] | None = None,
                 runner: Callable[..., Any] | None = None) -> HandoffResult:
-    """Release the screen, run a child in the real terminal, reclaim, repaint.
+    """Release the terminal, run a child in the real terminal, reclaim, repaint.
 
-    `screen` is anything with `release()` and `reclaim()`; `runner` defaults to
-    `subprocess.run`, injected so the sequence can be tested without a shell and without a tty.
+    `screen` is anything with `release()`, `reclaim()`, `suspend()` and `resume()`; `runner`
+    defaults to `subprocess.run`, injected so the sequence can be tested without a shell and
+    without a tty.
     """
     argv = shell_command(command)
     runner = runner or subprocess.run
 
     released = False
     reclaimed = False
+    suspended = False
+    resumed = False
     code = -1
     problem = ""
     try:
         released = bool(screen.release())
-        # Nothing is written between these two points. Any output this function might want to emit
-        # belongs in `on_reclaim`'s payload, because it would otherwise land in the operator's own
-        # scrollback and be attributed to their shell.
+        # The discipline is on loan with the buffer, not beneath it: leaving cbreak in place hands
+        # the child a terminal that does not echo what is typed into it.
+        suspended = bool(screen.suspend())
+        # Between the release above and the child below, nothing is written. Any output this
+        # function might want to emit belongs in `on_reclaim`'s payload, because it would otherwise
+        # land in the operator's own scrollback and be attributed to their shell.
         completed = runner(argv, check=False)
         code = int(getattr(completed, "returncode", 0) or 0)
         if code != 0:
@@ -113,10 +125,13 @@ def run_handoff(screen, *, command: Sequence[str] | None = None,
         # makes that recoverable rather than fatal.
         problem = f"{type(exc).__name__}: {exc}"
     finally:
+        if suspended:
+            resumed = bool(screen.resume())
         reclaimed = bool(screen.reclaim())
         if on_reclaim is not None:
             # Full rebuild, unconditionally -- see the module docstring.
             on_reclaim()
 
     return HandoffResult(ok=not problem, exit_code=code, released=released,
-                         reclaimed=reclaimed, error=problem)
+                         reclaimed=reclaimed, error=problem,
+                         suspended=suspended, resumed=resumed)
